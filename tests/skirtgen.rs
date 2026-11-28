@@ -243,3 +243,15 @@ fn belt_can_be_disabled_and_follows_the_skirt() {
     let z1 = buckle.pos[0][2] as f64;
     assert!((z1 - (0.008 + r_skirt + 0.006 + 0.0015)).abs() < 5e-4, "{z1}");
 }
+
+#[test]
+fn seam_angle_bins() {
+    use skirtgen::angle_bin;
+    assert_eq!(angle_bin(0.0, 1.0, 128), 0);
+    assert_eq!(angle_bin(-0.0, 1.0, 128), 0);
+    assert_eq!(angle_bin(1e-18, 1.0, 128), 0);
+    assert_eq!(angle_bin(-1e-18, 1.0, 128), 0); // theta rounds to exactly 2pi -> wraps to bin 0
+    assert_eq!(angle_bin(-1e-6, 1.0, 128), 127); // genuinely just below 2pi
+    assert_eq!(angle_bin(1.0, 0.0, 128), 32); // +x is pi/2
+    assert_eq!(angle_bin(0.0, -1.0, 128), 64);
+}

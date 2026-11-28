@@ -67,6 +67,13 @@ fn median(v: &[f64]) -> f64 {
     if n % 2 == 1 { s[n / 2] } else { 0.5 * (s[n / 2 - 1] + s[n / 2]) }
 }
 
+/// Angle bin of the direction (dx, dz): theta = atan2(dx, dz) in [0, 2pi), bin = floor(theta / 2pi * n) mod n.
+/// A theta that rounds to exactly 2pi (tiny negative dx) wraps to bin 0 (reference: `astype(int) % n`).
+pub fn angle_bin(dx: f64, dz: f64, n: usize) -> usize {
+    let th = dx.atan2(dz).rem_euclid(2.0 * PI);
+    ((th / (2.0 * PI) * n as f64) as usize) % n
+}
+
 /// Polar contour r(theta) of the skin triangles at height `y`: (smoothed, raw gap-filled).
 pub fn body_loop(tris: &[[V3; 3]], y: f64, segs: usize, c: [f64; 2]) -> R<(Vec<f64>, Vec<f64>)> {
     let mut best = vec![f64::NEG_INFINITY; segs];
@@ -88,8 +95,7 @@ pub fn body_loop(tris: &[[V3; 3]], y: f64, segs: usize, c: [f64; 2]) -> R<(Vec<f
                 if r >= 0.165 {
                     continue;
                 }
-                let th = dx.atan2(dz).rem_euclid(2.0 * PI);
-                let b = ((th / (2.0 * PI) * segs as f64) as usize).min(segs - 1);
+                let b = angle_bin(dx, dz, segs);
                 best[b] = best[b].max(r);
             }
         }
