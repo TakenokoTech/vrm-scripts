@@ -63,7 +63,7 @@ pub fn run(model: &str, glb: &Glb, garment: &str, body: &str, poses: &[PoseDef])
     let (g, b) = (SkinnedPrim::load(glb, &gref)?, SkinnedPrim::load(glb, &bref)?);
     let scene = glb.scene();
 
-    // サニティゲート
+    // Sanity gate
     let w0 = scene.world(&[]);
     let sk = b.skin(&w0);
     let maxd = sk.iter().zip(&b.pos).map(|(a, p)| ((a[0] - p[0]).powi(2) + (a[1] - p[1]).powi(2) + (a[2] - p[2]).powi(2)).sqrt()).fold(0.0, f64::max);

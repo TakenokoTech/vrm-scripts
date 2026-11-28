@@ -68,7 +68,7 @@ impl Glb {
         self.json.get(key).and_then(|v| v.as_array()).map(|v| v.as_slice()).unwrap_or(&[])
     }
 
-    /// (count, componentType, components, normalized, byte offset, stride) ; offset=None なら全 0。
+    /// Accessor layout; `offset == None` (no bufferView) means all zeros.
     pub fn accessor_info(&self, idx: usize) -> R<AccInfo> {
         let a = self.arr("accessors").get(idx).ok_or(format!("accessor {idx} missing"))?;
         if a.get("sparse").is_some() {
@@ -259,7 +259,7 @@ impl Scene {
         self.names.iter().position(|n| n == name)
     }
 
-    /// pose: (ノード, q_pose)。回転は q_pose ⊗ q_rest で置き換える。
+    /// pose: (node, q_pose). The node rotation is replaced by q_pose ⊗ q_rest.
     pub fn world(&self, pose: &[(usize, Quat)]) -> Vec<Mat4> {
         let mut w = vec![ident(); self.local.len()];
         for &i in &self.order {

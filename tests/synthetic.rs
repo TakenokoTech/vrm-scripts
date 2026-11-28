@@ -5,7 +5,7 @@ const NAMES: [&str; 5] = ["J_Bip_C_Hips", "J_Bip_C_Spine", "J_Bip_C_Chest", "J_B
 
 fn f32s(v: &[f32]) -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() }
 
-/// body: 肌 prim（全頂点 Hips）、garment: 頂点ごとの (位置, 関節 index) を重み 1.0 で付ける。
+/// body: skin prim (all vertices on Hips). garment: per-vertex (position, joint index) with weight 1.0.
 fn build(body_pos: &[[f32; 3]], body_idx: &[u16], garment: &[([f32; 3], u8)], ibm_shift: f32) -> Vec<u8> {
     let mut bin = vec![];
     let mut views = vec![];
@@ -50,7 +50,7 @@ fn build(body_pos: &[[f32; 3]], body_idx: &[u16], garment: &[([f32; 3], u8)], ib
     Glb { json: doc, bin }.to_bytes()
 }
 
-/// 中心 (0,1,0)・半辺 0.2 の閉じた立方体（法線向きは不問）。
+/// Closed cube centered at (0,1,0), half-extent 0.2 (winding irrelevant).
 fn cube() -> (Vec<[f32; 3]>, Vec<u16>) {
     let mut p = vec![];
     for i in 0..8 { p.push([(i & 1) as f32 * 0.4 - 0.2, 1.0 + ((i >> 1) & 1) as f32 * 0.4 - 0.2, ((i >> 2) & 1) as f32 * 0.4 - 0.2]); }
@@ -60,7 +60,7 @@ fn cube() -> (Vec<[f32; 3]>, Vec<u16>) {
 
 fn model(ibm_shift: f32) -> Vec<u8> {
     let (p, i) = cube();
-    // v0: 外側(顔から 0.05)、v1: 内側(重み 0 の関節 = hips)、v2: 脚に付いた頂点（回すと内側へ）、v3: 脚に付いた外側
+    // v0: outside (0.05 from face); v1: inside (on hips); v2: on the leg, moves inside when rotated; v3: on the leg, stays outside
     let g = [([0.1, 1.0, 0.25], 0u8), ([0.0, 1.0, 0.0], 0), ([0.1, 1.0, 0.25], 3), ([0.1, 1.0, 0.6], 3)];
     build(&p, &i, &g, ibm_shift)
 }
@@ -80,10 +80,10 @@ fn check_inside_outside_and_distances() {
     assert_eq!(p["rest"]["inside_indices"], json!([1]));
     assert!((p["rest"]["min_clearance_mm"].as_f64().unwrap() - 50.0).abs() < 1e-3);
     assert!((p["rest"]["deepest_mm"].as_f64().unwrap() - 200.0).abs() < 1e-3);
-    // v2 は X 軸 45° 回転で (0.1, 1-0.177, 0.177) へ → 内側、面まで 23.2mm
+    // v2 rotates 45° about X to (0.1, 1-0.177, 0.177): inside, 23.2mm from the face
     assert_eq!(p["leg_raise_L"]["inside_indices"], json!([1, 2]));
     assert_eq!(p["leg_raise_L"]["inside_count"], 2);
-    // 立方体は Hips 剛体なので hips_twist でも内外は不変（v0,v1 は Hips 重み）
+    // Body is rigid on Hips, so hips_twist leaves inside/outside unchanged (v0, v1 are on Hips)
     assert_eq!(p["hips_twist"]["inside_indices"], json!([1]));
     assert_eq!(r["garment"], "proto_skirt");
 }
@@ -92,9 +92,9 @@ fn check_inside_outside_and_distances() {
 fn check_default_poses_need_nodes_and_sanity_gate() {
     let glb = Glb::parse(&model(0.0)).unwrap();
     assert!(check::run("m", &glb, "proto_skirt", "Body_00_SKIN", &check::default_poses()).is_ok());
-    let bad = Glb::parse(&model(0.002)).unwrap(); // 2mm ずれた IBM
+    let bad = Glb::parse(&model(0.002)).unwrap(); // IBM off by 2mm
     assert!(matches!(check::run("m", &bad, "proto_skirt", "Body_00_SKIN", &poses()), Err(check::CheckError::Sanity(_))));
-    let ok = Glb::parse(&model(0.0005)).unwrap(); // 0.5mm は許容
+    let ok = Glb::parse(&model(0.0005)).unwrap(); // 0.5mm is tolerated
     assert!(check::run("m", &ok, "proto_skirt", "Body_00_SKIN", &poses()).is_ok());
 }
 
@@ -108,16 +108,16 @@ fn blend_roundtrip() {
     let out = blend::run(&input, "proto_skirt", &deltas).unwrap();
     let (a, b) = (Glb::parse(&input).unwrap(), Glb::parse(&out).unwrap());
     assert!(b.bin.starts_with(&a.bin));
-    // 既存 accessor / bufferView は不変
+    // Existing accessors are untouched
     let n_acc = a.json["accessors"].as_array().unwrap().len();
     assert_eq!(a.json["accessors"].as_array().unwrap()[..], b.json["accessors"].as_array().unwrap()[..n_acc]);
     let r = b.find_prim("proto_skirt").unwrap();
     let (j, _) = b.read_f64(b.attr(&r, "JOINTS_0").unwrap()).unwrap();
     let (w, _) = b.read_f64(b.attr(&r, "WEIGHTS_0").unwrap()).unwrap();
-    assert_eq!((j[0], j[1], w[0], w[1]), (0.0, 3.0, 0.75, 0.25)); // 0.25 を足した
-    assert_eq!((j[4], j[5], w[4], w[5]), (3.0, 0.0, 0.9f32 as f64, 0.1f32 as f64)); // 上限 0.9
-    assert_eq!((j[8], w[8]), (3.0, 1.0)); // 未指定頂点は不変
-    // blend 後に check が走り、v0 の重みが変わったぶん結果も変わる
+    assert_eq!((j[0], j[1], w[0], w[1]), (0.0, 3.0, 0.75, 0.25)); // +0.25 applied
+    assert_eq!((j[4], j[5], w[4], w[5]), (3.0, 0.0, 0.9f32 as f64, 0.1f32 as f64)); // clamp at 0.9
+    assert_eq!((j[8], w[8]), (3.0, 1.0)); // untouched vertex unchanged
+    // check still runs on the blended file
     let g = Glb::parse(&out).unwrap();
     assert!(check::run("m", &g, "proto_skirt", "Body_00_SKIN", &poses()).is_ok());
     assert!(blend::run(&input, "proto_skirt", &blend::parse_deltas(&json!([{"vertex":99,"joint":"J_Bip_C_Hips","add":0.1}])).unwrap()).is_err());
@@ -127,7 +127,7 @@ fn blend_roundtrip() {
 #[test]
 #[ignore]
 fn perf_20k_tris_5k_verts() {
-    // UV 球（約 20k tris）+ 5.5k 頂点の衣装、5 ポーズ
+    // UV sphere (~20k tris) + 5.5k-vertex garment, 5 poses
     let (nu, nv) = (100usize, 100usize);
     let mut p = vec![];
     for i in 0..=nv { for j in 0..nu {

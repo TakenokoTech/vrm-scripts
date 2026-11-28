@@ -22,7 +22,7 @@ pub fn parse_deltas(v: &Value) -> Result<Vec<Delta>, String> {
         .collect()
 }
 
-/// 1 頂点分の重み更新。(関節 index, 重み) の辞書を返す前の素朴な実装。
+/// Per-vertex weight update on a (joint index, weight) list.
 fn apply(w: &mut Vec<(u32, f64)>, joint: u32, add: f64) {
     let old = w.iter().find(|e| e.0 == joint).map(|e| e.1).unwrap_or(0.0);
     let new = (old + add).clamp(0.0, 0.9);
@@ -130,7 +130,7 @@ pub fn run(input: &[u8], garment: &str, deltas: &[Delta]) -> Result<Vec<u8>, Str
     attrs["WEIGHTS_0"] = json!(nw);
     let out = g.to_bytes();
 
-    // 再パース検証
+    // Re-parse and verify
     let g2 = Glb::parse(&out)?;
     if !g2.bin.starts_with(&orig_bin) {
         return Err("verification failed: original BIN content changed".into());

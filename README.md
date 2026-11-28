@@ -1,6 +1,6 @@
 # vrm-scripts
 
-`vrm-pen`: VRM 貫通チェック（BVH）／重み調整 CLI。仕様は `RUST-SPEC.md` 参照。
+`vrm-pen`: BVH-based VRM penetration check and weight-blend CLI. See `RUST-SPEC.md` for the spec.
 
 ```
 cargo build --release
@@ -8,7 +8,7 @@ vrm-pen check <model.vrm> --garment proto_skirt [--body Body_00_SKIN] [--poses p
 vrm-pen blend <in.vrm> <out.vrm> --garment proto_skirt --deltas deltas.json
 ```
 
-終了コード: 0 正常 / 1 引数・読み込みエラー / 2 サニティゲート不合格。
+Exit codes: 0 ok / 1 argument or read error / 2 sanity gate failed.
 
-テスト: `cargo test --release`（合成 GLB）。性能: `cargo test --release -- --ignored --nocapture perf`。
-実フィクスチャ（来夢／海美）での §7 検証は未実施（ファイル未提供）。
+Tests: `cargo test --release` (synthetic GLB). Performance: `cargo test --release -- --ignored --nocapture perf`.
+Spec §7 validation on the real fixtures is not done yet (files not provided).

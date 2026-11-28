@@ -30,7 +30,7 @@ fn seg_d2(p: V3, a: V3, b: V3) -> f64 {
     dot(q, q)
 }
 
-/// 点と三角形（面・辺・頂点）の最短距離の 2 乗。
+/// Squared shortest distance from a point to a triangle (face, edge or vertex).
 pub fn tri_d2(p: V3, t: &Tri) -> f64 {
     let [a, b, c] = *t;
     let (ab, ac) = (sub(b, a), sub(c, a));
@@ -77,7 +77,7 @@ pub fn tri_d2(p: V3, t: &Tri) -> f64 {
     dot(d, d)
 }
 
-/// Möller–Trumbore（軸平行レイ）。t > 1e-7, |det| > 1e-10 のみヒット。
+/// Möller–Trumbore with an axis-aligned ray. Only hits with t > 1e-7 and |det| > 1e-10 count.
 fn mt_hit(o: V3, axis: usize, t: &Tri) -> bool {
     let mut d = [0.0; 3];
     d[axis] = 1.0;
@@ -153,7 +153,7 @@ impl Bvh {
         best.sqrt()
     }
 
-    /// +axis 方向レイの交差回数。
+    /// Number of intersections of a ray along +axis.
     pub fn ray_count(&self, o: V3, axis: usize) -> u32 {
         let mut cnt = 0;
         if self.nodes.is_empty() {

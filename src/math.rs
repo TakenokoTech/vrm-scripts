@@ -20,7 +20,7 @@ pub fn mul(a: &Mat4, b: &Mat4) -> Mat4 {
     m
 }
 
-/// glTF の matrix（列優先 16 要素）から行優先 Mat4 へ。
+/// glTF column-major 16-element matrix to row-major Mat4.
 pub fn from_gltf_matrix(a: &[f64; 16]) -> Mat4 {
     let mut m = [[0.0; 4]; 4];
     for r in 0..4 {
@@ -65,7 +65,7 @@ pub fn from_trs(t: V3, q: Quat, s: V3) -> Mat4 {
     m
 }
 
-/// せん断なしの行列を TRS へ分解（node.matrix 用）。
+/// Decompose a shear-free matrix into TRS (for node.matrix).
 pub fn decompose(m: &Mat4) -> (V3, Quat, V3) {
     let t = [m[0][3], m[1][3], m[2][3]];
     let mut s = [0.0; 3];
