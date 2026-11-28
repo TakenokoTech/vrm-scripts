@@ -30,7 +30,10 @@ fn p(name: &'static str, g: (Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<u32>), tex: Optio
     P { name, pos: g.0, uv: g.1, idx: g.2, tex, blend, joint: None }
 }
 
-fn build(prims: &[P]) -> Glb {
+fn build(prims: &[P]) -> Glb { build_ex(prims, false) }
+
+/// `reverse_nodes`: list the mesh nodes in reverse order, so node order differs from meshes order.
+fn build_ex(prims: &[P], reverse_nodes: bool) -> Glb {
     let mut bin: Vec<u8> = vec![];
     let (mut views, mut accs) = (vec![], vec![]);
     let mut add = |bin: &mut Vec<u8>, views: &mut Vec<serde_json::Value>, accs: &mut Vec<serde_json::Value>, data: Vec<u8>, ct: u32, count: usize, ty: &str| -> usize {
@@ -44,6 +47,7 @@ fn build(prims: &[P]) -> Glb {
     let a_ibm = add(&mut bin, &mut views, &mut accs, f32s(&ident), 5126, 2, "MAT4");
     let mut nodes = vec![json!({"name":"J_Bip_L_UpperArm"}), json!({"name":"J_Bip_R_UpperArm"})];
     let (mut meshes, mut mats, mut texs, mut imgs) = (vec![], vec![], vec![], vec![]);
+    let mut mesh_nodes = vec![];
     for (i, pr) in prims.iter().enumerate() {
         let n = pr.pos.len();
         let mut attrs = json!({
@@ -70,8 +74,10 @@ fn build(prims: &[P]) -> Glb {
         meshes.push(json!({"primitives":[{"attributes":attrs,"indices":ia,"material":i}]}));
         let mut node = json!({"name": format!("mesh{i}"), "mesh": i});
         if pr.joint.is_some() { node["skin"] = json!(0); }
-        nodes.push(node);
+        mesh_nodes.push(node);
     }
+    if reverse_nodes { mesh_nodes.reverse(); }
+    nodes.extend(mesh_nodes);
     let doc = json!({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":(0..nodes.len()).collect::<Vec<_>>()}],
         "nodes":nodes,"skins":[{"joints":[0,1],"inverseBindMatrices":a_ibm}],"materials":mats,"meshes":meshes,
         "textures":texs,"images":imgs,"buffers":[{"byteLength":bin.len()}],"bufferViews":views,"accessors":accs});
@@ -115,6 +121,22 @@ fn front_view_pixels_and_passes() {
     let face = &views[3].1;
     assert_eq!((face.width(), face.height()), (1024, 1024));
     assert_eq!(px(face, 592, 353), [255, 255, 0]); // left iris centroid; blend prim at z=0.1 is behind iris (z=0.2)
+}
+
+#[test]
+fn prims_drawn_in_meshes_array_order_not_node_order() {
+    let solid = |name, c: [u8; 3]| p(name, quad(-0.5, 0.5, 0.0, 1.0, 0.0), Some((1, 1, vec![c[0], c[1], c[2], 255])), false);
+    let iris = |name, dx: f32| P {
+        name, pos: vec![[dx - 0.01, 0.5, 0.2], [dx + 0.01, 0.5, 0.2], [dx, 0.52, 0.2]], uv: vec![[0.5, 0.5]; 3], idx: vec![0, 1, 2],
+        tex: Some((1, 1, vec![255, 255, 0, 255])), blend: false, joint: None,
+    };
+    // Same depth: the first drawn wins (strict z > depth). meshes[0] = red, meshes[1] = blue.
+    let prims = [solid("Red", [255, 0, 0]), solid("Blue", [0, 0, 255]), iris("EyeIris_L", -0.03), iris("EyeIris_R", 0.03)];
+    for reverse in [false, true] {
+        let m = render::load(&build_ex(&prims, reverse)).unwrap();
+        let front = &render::render_all(&m).unwrap()[0].1;
+        assert_eq!(px(front, 320, 512), [255, 0, 0], "reverse_nodes={reverse}");
+    }
 }
 
 #[test]
