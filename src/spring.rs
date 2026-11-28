@@ -260,7 +260,8 @@ pub struct Job {
     pub match_: String,
     /// record the leaf child node of each chain too (three-vrm `joints` are the bones only)
     pub include_end: bool,
-    /// true: motion is a rotation of the normalized (world-aligned) humanoid rig: raw = P^-1 * delta * P * rest
+    /// true (default): motion is a rotation of the normalized (world-aligned) humanoid rig, as three-vrm maps it onto the raw
+    /// bone: raw = P^-1 * delta * P * rest (P = parent's rest world rotation). false (`motion_frame: "local"`): raw = rest * delta
     pub motion_parent_frame: bool,
     /// true: refresh every node's world matrix before the joints update (default: three-vrm's ancestors-only refresh)
     pub full_world_first: bool,
@@ -301,7 +302,7 @@ impl Job {
             record_every: v["record_every"].as_u64().unwrap_or(1).max(1) as usize,
             match_: v["match"].as_str().ok_or("job.match")?.to_string(),
             include_end: v["include_end"].as_bool().unwrap_or(false),
-            motion_parent_frame: v["motion_frame"].as_str() == Some("parent"),
+            motion_parent_frame: v["motion_frame"].as_str() != Some("local"),
             full_world_first: v["world_update"].as_str() == Some("full"),
             motion,
             overrides: parse_overrides(&v["overrides"])?,
