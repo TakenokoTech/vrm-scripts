@@ -41,17 +41,17 @@ const hum = Object.fromEntries(Object.entries(model.extensions.VRMC_vrm?.humanoi
 const motion = job.motion.map((e) => ({ idx: model.nodes.findIndex((n) => n.name === e.bone) >= 0 ? model.nodes.findIndex((n) => n.name === e.bone) : hum[e.bone], axis: e.axis, keys: e.keys }));
 const at = (keys, t) => { if (t <= keys[0][0]) return keys[0][1]; for (let i = 0; i + 1 < keys.length; i++) if (t <= keys[i + 1][0]) { const u = (t - keys[i][0]) / (keys[i + 1][0] - keys[i][0]); return keys[i][1] + (keys[i + 1][1] - keys[i][1]) * u; } return keys.at(-1)[1]; };
 const rest = model.nodes.map((n) => new THREE.Quaternion().fromArray(n.rotation ?? [0, 0, 0, 1]));
-const match = model.nodes.map((n, i) => i).filter((i) => model.nodes[i].name.includes(job.match) || false);
 const recIdx = ext.springs.filter((s) => model.nodes[s.joints[0].node].name.includes(job.match)).flatMap((s) => s.joints.map((j) => j.node));
 const frames = [];
-const rec = (k) => { const ps = recIdx.map((i) => { const p = new THREE.Vector3().setFromMatrixPosition(objs[i].matrixWorld); return [p.x, p.y, p.z].map((v) => Math.round(v * 1e5) / 1e5); }); frames.push({ step: k, positions: ps }); };
-rec(0);
-for (let k = 1; k <= job.steps; k++) {
+// Same loop as the real harness: motion(t=k*dt) -> update(dt) -> (every N) scene.updateMatrixWorld(true) + record.
+for (let k = 0; k < job.steps; k++) {
   const t = k * job.dt;
   for (const e of motion) objs[e.idx].quaternion.copy(rest[e.idx]);
-  for (const e of motion) { const ax = new THREE.Vector3(); ax[e.axis] = 1; objs[e.idx].quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(ax, at(e.keys, t))); objs[e.idx].updateMatrix(); }
-  root.updateMatrixWorld(true);
+  for (const e of motion) { const ax = new THREE.Vector3(); ax[e.axis] = 1; objs[e.idx].quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(ax, at(e.keys, t))); }
   mgr.update(job.dt);
-  if (k % (job.record_every ?? 1) === 0) rec(k);
+  if (k % (job.record_every ?? 1) === 0) {
+    root.updateMatrixWorld(true);
+    frames.push(recIdx.map((i) => { const p = new THREE.Vector3().setFromMatrixPosition(objs[i].matrixWorld); return [p.x, p.y, p.z].map((v) => Math.round(v * 1e5) / 1e5); }));
+  }
 }
-fs.writeFileSync(outP, JSON.stringify({ generated_with: '@pixiv/three-vrm-springbone 3.6.0 / three 0.170.0', joints: recIdx, frames }));
+fs.writeFileSync(outP, JSON.stringify({ generated_with: '@pixiv/three-vrm-springbone 3.6.0 / three 0.170.0', every: job.record_every, steps: job.steps, frames }));

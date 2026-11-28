@@ -44,7 +44,8 @@ vrm-spring fit   <model.vrm> --job job.json --target target.json [--out result.j
 
 Offline springBone simulation matching `@pixiv/three-vrm-springbone` 3.x, with trajectory metrics (`max_lag_deg`, `settle_time_s`, `max_disp_m`, `sag_m`) and inverse fitting. Spec: `SPRING-SIM-SPEC.md`.
 
-- `sim` output = `{joints, frames:[{step,time,positions}], metrics}`. `metrics` can be used directly as `target.json` (`{"metrics": {...}}`; optional `tolerance`, `weights`, `bounds`, `free`, `max_evals`).
+- `sim` output: `{model, match, dt, steps, every, motion, joints:[names], frames:[frame][joint][x,y,z], metrics}` (same layout as the Raimu reference traces; metres, 5 decimals). Loop: `for k in 0..steps { motion(t=k*dt); update(dt); if k % every == 0 { updateMatrixWorld; record } }`. Job option `include_end` (default true) records the `_end` nodes too.
+- `fit --target`: a trace file (`frames`, reference or `sim` output) fits by trajectory error (reports `rms_mm`, `max_mm`; `tolerance_mm` default 2). A `{"metrics": {...}}` target is also accepted, but is under-determined. Optional: `bounds`, `free`, `max_evals`.
 - `presets.json` = array of `{"name","overrides":[...]}`.
-- Verified against the real three-vrm-springbone 3.6.0 on a synthetic model (`cargo test --release --test spring`; references regenerated with `tools/gen_spring_ref.mjs`): max error 0 at 1e-5 rounding.
-- **Not yet verified** on the Raimu fixtures (§4/§5 of the spec): `costume-line/fixtures/spring-sim/*` are not in this repo. Metric definitions and time/frame conventions (frame 0 = after init, step k uses motion at t = k·dt) are my interpretation; see the spec notes.
+- Verified against the real three-vrm-springbone 3.6.0 on a synthetic model (`cargo test --release --test spring`; references regenerated with `tools/gen_spring_ref.mjs`): max error 0 at 1e-5 rounding. `raimu_fixtures_within_2mm` runs on `tests/fixtures/spring-sim/raimu-*` (.vrm + trace) and skips when absent.
+- **Not yet verified** on the Raimu fixtures (§4/§5 of the spec): `costume-line/fixtures/spring-sim/*` are not in this repo. Metric definitions: see `src/spring.rs`.

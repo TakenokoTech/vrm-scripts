@@ -91,6 +91,7 @@ struct Collider {
 }
 
 pub struct Model {
+    pub name: String,
     names: Vec<String>,
     parent: Vec<Option<usize>>,
     children: Vec<Vec<usize>>,
@@ -115,7 +116,9 @@ fn f3(v: Option<&Value>, d: V3) -> R<V3> {
 impl Model {
     pub fn load(path: &std::path::Path) -> R<Model> {
         let d = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Model::from_glb(&Glb::parse(&d)?)
+        let mut m = Model::from_glb(&Glb::parse(&d)?)?;
+        m.name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        Ok(m)
     }
 
     pub fn from_glb(g: &Glb) -> R<Model> {
@@ -208,7 +211,7 @@ impl Model {
             }
             springs.push(Spring { name: sp["name"].as_str().unwrap_or("").to_string(), joints, groups: gs, center });
         }
-        Ok(Model { names, parent, children, t, q, s, order, human, springs, colliders, groups })
+        Ok(Model { name: String::new(), names, parent, children, t, q, s, order, human, springs, colliders, groups })
     }
 
     pub fn node_index(&self, name: &str) -> Option<usize> {
@@ -254,6 +257,7 @@ pub struct Job {
     pub steps: usize,
     pub record_every: usize,
     pub match_: String,
+    pub include_end: bool,
     motion: Vec<MotionEntry>,
     pub overrides: Vec<Override>,
 }
@@ -290,6 +294,7 @@ impl Job {
             steps: v["steps"].as_u64().ok_or("job.steps")? as usize,
             record_every: v["record_every"].as_u64().unwrap_or(1).max(1) as usize,
             match_: v["match"].as_str().ok_or("job.match")?.to_string(),
+            include_end: v["include_end"].as_bool().unwrap_or(true),
             motion,
             overrides: parse_overrides(&v["overrides"])?,
         };
@@ -448,8 +453,29 @@ impl<'a> Sim<'a> {
         self.refresh_children(bone);
     }
 
+    /// three-vrm only refreshes non-spring-bone objects (and what hangs below them) before the joints run;
+    /// spring bones and their subtrees keep the matrixWorld from the end of the previous update.
+    fn update_ancestors(&mut self) {
+        fn go(s: &mut Sim, i: usize) {
+            if s.is_bone[i] { return; }
+            let l = s.local(i);
+            s.world[i] = mul(&s.pworld(i), &l);
+            for ci in 0..s.m.children[i].len() { let c = s.m.children[i][ci]; go(s, c); }
+        }
+        for r in 0..self.m.parent.len() { if self.m.parent[r].is_none() { go(self, r); } }
+    }
+
+    fn full_world(&self) -> Vec<Mat4> {
+        let mut w = self.world.clone();
+        for &i in &self.m.order {
+            let l = self.local(i);
+            w[i] = mul(&self.m.parent[i].map(|p| w[p]).unwrap_or_else(ident), &l);
+        }
+        w
+    }
+
     fn step(&mut self, delta: f64, springs: bool) {
-        self.update_all();
+        self.update_ancestors();
         if springs {
             for k in 0..self.joints.len() { self.update_joint(k, delta); }
         }
@@ -488,25 +514,30 @@ pub struct Trace {
     pub rep: Vec<V3>,
 }
 
-/// Run the job. Frame 0 = state right after init; step k (1-based) applies motion at t = k*dt.
+/// Run the job like the reference harness: for k in 0..steps { motion(t=k*dt); manager.update(dt);
+/// if k % every == 0 { scene.updateMatrixWorld(true); record } }. Frame 0 is therefore k=0 (after one update).
 pub fn simulate(m: &Model, job: &Job, overrides: &[Override]) -> R<Trace> {
+    if job.steps == 0 { return Err("steps must be >= 1".into()); }
     let sel = select(m, &job.match_)?;
     let mut sim = Sim::new(m, overrides)?;
-    let joint_nodes: Vec<usize> = sel.chains.iter().flat_map(|c| c.1.iter().copied()).collect();
+    let joint_nodes: Vec<usize> = sel.chains.iter().flat_map(|c| {
+        let n = c.1.len();
+        c.1[..if job.include_end { n } else { n - 1 }].iter().copied().collect::<Vec<_>>()
+    }).collect();
     let ends: Vec<usize> = sel.chains.iter().map(|c| *c.1.last().unwrap()).collect();
-    let rep_of = |s: &Sim| {
-        let mut a = [0.0; 3];
-        for &e in &ends { a = add(a, s.node_pos(e)); }
-        scl(a, 1.0 / ends.len() as f64)
-    };
-    let mut tr = Trace { frames: vec![0], positions: vec![joint_nodes.iter().map(|&i| sim.node_pos(i)).collect()], joint_nodes: joint_nodes.clone(), rep: vec![rep_of(&sim)] };
-    for k in 1..=job.steps {
+    let mut tr = Trace { frames: vec![], positions: vec![], joint_nodes: joint_nodes.clone(), rep: vec![] };
+    for k in 0..job.steps {
         sim.apply_motion(job, k as f64 * job.dt);
         sim.step(job.dt, true);
-        tr.rep.push(rep_of(&sim));
-        if k % job.record_every == 0 {
+        let rec = k % job.record_every == 0;
+        let w = sim.full_world();
+        let mut a = [0.0; 3];
+        for &e in &ends { a = add(a, pos(&w[e])); }
+        tr.rep.push(scl(a, 1.0 / ends.len() as f64));
+        if rec {
             tr.frames.push(k);
-            tr.positions.push(joint_nodes.iter().map(|&i| sim.node_pos(i)).collect());
+            tr.positions.push(joint_nodes.iter().map(|&i| pos(&w[i])).collect());
+            sim.world = w;
         }
     }
     Ok(tr)
@@ -516,10 +547,10 @@ pub fn simulate(m: &Model, job: &Job, overrides: &[Override]) -> R<Trace> {
 fn rigid_final(m: &Model, job: &Job) -> R<V3> {
     let sel = select(m, &job.match_)?;
     let mut sim = Sim::new(m, &[])?;
-    sim.apply_motion(job, job.steps as f64 * job.dt);
-    sim.step(job.dt, false);
+    sim.apply_motion(job, (job.steps - 1) as f64 * job.dt);
+    let w = sim.full_world();
     let mut a = [0.0; 3];
-    for c in &sel.chains { a = add(a, sim.node_pos(*c.1.last().unwrap())); }
+    for c in &sel.chains { a = add(a, pos(&w[*c.1.last().unwrap()])); }
     Ok(scl(a, 1.0 / sel.chains.len() as f64))
 }
 
@@ -541,13 +572,13 @@ impl<'a> Ctx<'a> {
     pub fn new(m: &'a Model, job: &'a Job) -> R<Ctx<'a>> {
         let rigid_end = rigid_final(m, job)?;
         let sim = Sim::new(m, &[])?;
-        let (mut pivot, mut axis, mut theta, mut sign) = ([0.0; 3], [0.0, 1.0, 0.0], vec![0.0; job.steps + 1], 1.0);
+        let (mut pivot, mut axis, mut theta, mut sign) = ([0.0; 3], [0.0, 1.0, 0.0], vec![0.0; job.steps], 1.0);
         if let Some(e) = job.motion.first() {
             pivot = sim.node_pos(e.node);
             let mut a = [0.0; 3];
             a[e.axis] = 1.0;
             axis = xdir(&sim.world[e.node], a);
-            theta = (0..=job.steps).map(|k| e.at(k as f64 * job.dt)).collect();
+            theta = (0..job.steps).map(|k| e.at(k as f64 * job.dt)).collect();
             let peak = theta.iter().cloned().fold(0.0, |a: f64, b| if b.abs() > a.abs() { b } else { a });
             if peak < 0.0 { sign = -1.0; }
         }
@@ -594,12 +625,14 @@ fn overrides_json(o: &[Override]) -> Value {
 pub fn run_sim(m: &Model, job: &Job) -> R<Value> {
     let tr = simulate(m, job, &job.overrides)?;
     let ctx = Ctx::new(m, job)?;
-    let frames: Vec<Value> = tr.frames.iter().zip(&tr.positions).map(|(f, ps)| {
-        json!({"step": f, "time": r5(*f as f64 * job.dt), "positions": ps.iter().map(|p| json!([r5(p[0]), r5(p[1]), r5(p[2])])).collect::<Vec<_>>()})
+    let frames: Vec<Value> = tr.positions.iter().map(|ps| {
+        Value::Array(ps.iter().map(|p| json!([r5(p[0]), r5(p[1]), r5(p[2])])).collect())
     }).collect();
+    let motion = job.motion.iter().map(|e| format!("{}.{}", m.names[e.node], ["x", "y", "z"][e.axis])).collect::<Vec<_>>().join(", ");
     Ok(json!({
-        "dt": job.dt, "steps": job.steps, "record_every": job.record_every,
-        "joints": tr.joint_nodes.iter().map(|&i| json!({"node": i, "name": m.names[i]})).collect::<Vec<_>>(),
+        "model": m.name, "match": job.match_, "dt": job.dt, "steps": job.steps, "every": job.record_every,
+        "motion": motion,
+        "joints": tr.joint_nodes.iter().map(|&i| json!(m.names[i])).collect::<Vec<_>>(),
         "frames": frames,
         "metrics": metrics_json(&ctx.metrics(&tr)),
     }))
@@ -629,13 +662,18 @@ fn halton(i: usize, base: usize) -> f64 {
 
 pub fn run_fit(m: &Model, job: &Job, target: &Value) -> R<Value> {
     if job.overrides.is_empty() { return Err("fit needs at least one entry in job.overrides (initial guess + match)".into()); }
+    let traj: Option<Vec<Vec<V3>>> = match target["frames"].as_array() {
+        Some(fr) => Some(fr.iter().map(|f| f.as_array().ok_or("frames[f] must be an array").and_then(|js| js.iter().map(|p| f3(Some(p), [0.0; 3]).map_err(|_| "frames[f][j] must be [x,y,z]")).collect::<Result<Vec<V3>, _>>())).collect::<Result<_, _>>()?),
+        None => None,
+    };
+    let tol_mm = target["tolerance_mm"].as_f64().unwrap_or(2.0);
     let tm = &target["metrics"];
     let mut tv = [0.0; 4];
     let mut active = [false; 4];
     for (i, n) in METRIC_NAMES.iter().enumerate() {
         if let Some(v) = tm[*n].as_f64() { tv[i] = v; active[i] = true; }
     }
-    if !active.iter().any(|a| *a) { return Err("target.metrics has none of max_lag_deg/settle_time_s/max_disp_m/sag_m".into()); }
+    if traj.is_none() && !active.iter().any(|a| *a) { return Err("target needs either `frames` (trajectory) or target.metrics has none of max_lag_deg/settle_time_s/max_disp_m/sag_m".into()); }
     let rel = target["tolerance"]["relative"].as_f64().unwrap_or(0.05);
     let tol: Vec<f64> = METRIC_NAMES.iter().enumerate().map(|(i, n)| {
         let abs = target["tolerance"]["absolute"][*n].as_f64().unwrap_or(DEFAULT_ABS_TOL[i]);
@@ -667,7 +705,21 @@ pub fn run_fit(m: &Model, job: &Job, target: &Value) -> R<Value> {
         }
         o
     };
+    // trajectory error: (mean squared error in mm^2, max error in mm); infinite on shape mismatch
+    let traj_err = |tr: &Trace| -> (f64, f64) {
+        let t = traj.as_ref().unwrap();
+        if t.len() != tr.positions.len() || t.iter().zip(&tr.positions).any(|(a, b)| a.len() != b.len()) { return (f64::INFINITY, f64::INFINITY); }
+        let (mut sq, mut n, mut mx) = (0.0, 0usize, 0.0f64);
+        for (a, b) in t.iter().zip(&tr.positions) { for (p, q) in a.iter().zip(b) { let d = len(sub(*p, *q)) * 1000.0; sq += d * d; n += 1; mx = mx.max(d); } }
+        (sq / n.max(1) as f64, mx)
+    };
     let score = |x: &[f64]| -> (f64, [f64; 4]) {
+        if traj.is_some() {
+            return match simulate(m, job, &build(x)) {
+                Ok(tr) => { let (e, _) = traj_err(&tr); (e, ctx.metrics(&tr)) }
+                Err(_) => (f64::INFINITY, [f64::INFINITY; 4]),
+            };
+        }
         let mt = ctx.eval(&build(x)).unwrap_or([f64::INFINITY; 4]);
         let e: f64 = (0..4).filter(|i| active[*i]).map(|i| weights[i] * ((mt[i] - tv[i]) / tol[i]).powi(2)).sum();
         (if e.is_nan() { f64::INFINITY } else { e }, mt)
@@ -692,6 +744,16 @@ pub fn run_fit(m: &Model, job: &Job, target: &Value) -> R<Value> {
     let ov = build(&best.1);
     let (err, mt) = score(&best.1);
     evals += 1;
+    if traj.is_some() {
+        let tr = simulate(m, job, &ov)?;
+        let (mse, mx) = traj_err(&tr);
+        if !mx.is_finite() { return Err("target frames/joints do not match the simulated recording (check every/steps/match/include_end)".into()); }
+        return Ok(json!({
+            "overrides": overrides_json(&ov), "metrics": metrics_json(&mt),
+            "rms_mm": mse.sqrt(), "max_mm": mx, "tolerance_mm": tol_mm, "within_tolerance": mx <= tol_mm,
+            "final_error": err, "evals": evals,
+        }));
+    }
     let per_metric: Vec<Value> = (0..4).filter(|i| active[*i]).map(|i| json!({
         "metric": METRIC_NAMES[i], "target": tv[i], "value": mt[i], "abs_error": (mt[i] - tv[i]).abs(), "tolerance": tol[i], "ok": (mt[i] - tv[i]).abs() <= tol[i],
     })).collect();
