@@ -22,7 +22,7 @@ pub struct Config {
     pub wave_fade_top: f64,
     pub hips_ref: f64,
     /// Belt bottom/top heights (reference constants `BELT_Y0`/`BELT_Y1`, Raimu-scale absolute values).
-    /// Belt and buckle are generated only when both are set.
+    /// `None` (config `"belt": false`) skips the belt and buckle.
     pub belt_y: Option<[f64; 2]>,
 }
 
@@ -51,10 +51,10 @@ impl Config {
             wave: v.get("wave").map_or(Ok(vec![]), |w| pairs(w, "wave"))?,
             wave_fade_top: opt("wave_fade_top", 0.0)?,
             hips_ref: num(&v["hips_ref"], "hips_ref")?,
-            belt_y: match (v.get("belt_y0"), v.get("belt_y1")) {
-                (Some(a), Some(b)) => Some([num(a, "belt_y0")?, num(b, "belt_y1")?]),
-                (None, None) => None,
-                _ => return Err("config: belt_y0 and belt_y1 must be given together".into()),
+            belt_y: if v.get("belt").and_then(|b| b.as_bool()) == Some(false) {
+                None
+            } else {
+                Some([opt("belt_y0", 0.918)?, opt("belt_y1", 0.962)?])
             },
         })
     }
@@ -320,30 +320,51 @@ pub fn mesh_entries(prefix: &str, m: &Mesh) -> Vec<(String, Vec<u8>)> {
 /// Skirt texture, 1024x1024: base (38,36,46), blurred +-7% noise, sinusoidal folds (stronger toward the hem),
 /// a waist seam band on the top 14 rows, a hem line on the bottom 10 rows and short ticks every 128 px under
 /// the seam. Follows the reference's described layout; pixel-exactness is not required (spec §6).
-/// Polar loop of the deformed skirt at height `y` (provisional stand-in for the reference's
-/// `fin2._polar_loop`, which is not available): per column i (theta_i), the outer radius where the column's
-/// polyline in (r, y) crosses `y`; the maximum if it crosses several times.
-pub fn skirt_polar_loop(m: &Mesh, segments: usize, centre_z: f64, y: f64) -> R<(Vec<f64>, Vec<f64>)> {
-    let rings = m.pos.len() / segments;
-    let thetas: Vec<f64> = (0..segments).map(|i| 2.0 * PI * i as f64 / segments as f64).collect();
-    let mut r = vec![f64::NAN; segments];
-    for i in 0..segments {
-        let pt = |k: usize| {
-            let p = m.pos[k * segments + i];
-            ((p[0] as f64).hypot(p[2] as f64 - centre_z), p[1] as f64)
-        };
-        for k in 0..rings - 1 {
-            let ((r0, y0), (r1, y1)) = (pt(k), pt(k + 1));
-            if (y0 - y) * (y1 - y) <= 0.0 && y0 != y1 {
-                let v = r0 + (r1 - r0) * (y - y0) / (y1 - y0);
-                r[i] = if r[i].is_nan() { v } else { r[i].max(v) };
+/// Polar loop of the skirt mesh at height `y` (port of the reference `_polar_loop`): the plane crossings of
+/// the triangle edges at y-4mm .. y+4mm in 2 mm steps (5 planes) are pooled; crossings with radius >= 0.165
+/// are dropped; per angle bin (n bins, floor) the maximum radius is kept, empty bins are interpolated along the
+/// circumference, and the result is smoothed with the circular kernel [1,2,3,2,1]/9.
+/// Returns (angles 2*pi*i/n, radii).
+pub fn polar_loop(pos: &[[f32; 3]], idx: &[[u32; 3]], y: f64, n: usize, centre: [f64; 2]) -> R<(Vec<f64>, Vec<f64>)> {
+    let mut best = vec![f64::NEG_INFINITY; n];
+    for k in 0..5 {
+        let yp = y - 0.004 + 0.002 * k as f64;
+        for t in idx {
+            let p = t.map(|i| pos[i as usize].map(|v| v as f64));
+            for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+                let (ya, yb) = (p[a][1], p[b][1]);
+                if (ya - yp) * (yb - yp) >= 0.0 {
+                    continue; // does not cross the plane
+                }
+                let f = (yp - ya) / (yb - ya);
+                let (x, z) = (p[a][0] + (p[b][0] - p[a][0]) * f - centre[0], p[a][2] + (p[b][2] - p[a][2]) * f - centre[1]);
+                let r = x.hypot(z);
+                if r >= 0.165 {
+                    continue;
+                }
+                let th = x.atan2(z).rem_euclid(2.0 * PI);
+                let bin = ((th / (2.0 * PI) * n as f64) as usize).min(n - 1);
+                best[bin] = best[bin].max(r);
             }
         }
-        if r[i].is_nan() {
-            return Err(format!("skirt has no surface at y={y}"));
-        }
     }
-    Ok((thetas, r))
+    let valid: Vec<bool> = best.iter().map(|r| r.is_finite()).collect();
+    if !valid.iter().any(|&v| v) {
+        return Err(format!("skirt has no surface near y={y}"));
+    }
+    let mut r = best.clone();
+    for i in 0..n {
+        if valid[i] {
+            continue;
+        }
+        let prev = (1..n).find(|d| valid[(i + n - d) % n]).unwrap();
+        let next = (1..n).find(|d| valid[(i + d) % n]).unwrap();
+        let (a, b) = (best[(i + n - prev) % n], best[(i + next) % n]);
+        r[i] = a + (b - a) * prev as f64 / (prev + next) as f64;
+    }
+    const K: [f64; 5] = [1.0, 2.0, 3.0, 2.0, 1.0];
+    let sm = (0..n).map(|i| (0..5).map(|j| K[j] * r[(i + n + j - 2) % n]).sum::<f64>() / 9.0).collect();
+    Ok(((0..n).map(|i| 2.0 * PI * i as f64 / n as f64).collect(), sm))
 }
 
 /// Belt swept along the skirt's waist loops (port of `belt4_geometry`). `loop_at(y)` -> (thetas, radii).
@@ -611,6 +632,8 @@ pub fn skirt_texture() -> image::RgbImage {
 #[derive(Debug)]
 pub struct Output {
     pub mesh: Mesh,
+    pub belt: Option<Mesh>,
+    pub buckle: Option<Mesh>,
     pub spec: Value,
 }
 
@@ -633,6 +656,7 @@ pub fn run(base: &Glb, cfg: &Config, out_dir: &std::path::Path) -> R<Output> {
     let item = |name: &str, flip: bool| json!({"name": name, "npz": path("geom.npz"), "prefix": name, "texture_png": path(&format!("{name}-tex.png")),
          "template_material": cfg.template_material, "flip_winding": flip});
     let mut items = vec![item("skirt", true)];
+    let (mut belt_out, mut buckle_out) = (None, None);
     if let Some(by) = cfg.belt_y {
         // belt/buckle heights are absolute Raimu-scale values: build on the skirt with y / SY, scale y back by SY
         let sy = hips_y / cfg.hips_ref;
@@ -640,7 +664,7 @@ pub fn run(base: &Glb, cfg: &Config, out_dir: &std::path::Path) -> R<Output> {
         for p in unit.pos.iter_mut() {
             p[1] = (p[1] as f64 / sy) as f32;
         }
-        let loop_at = |y: f64| skirt_polar_loop(&unit, cfg.segments, cfg.centre[1], y);
+        let loop_at = |y: f64| polar_loop(&unit.pos, &unit.idx, y, cfg.segments, [cfg.centre[0], cfg.centre[1]]);
         let (mut belt, front_outer) = belt_geometry(&loop_at, by, cfg.centre[1], cfg.segments)?;
         let mut buckle = buckle_geometry(front_outer);
         for m in [&mut belt, &mut buckle] {
@@ -648,6 +672,8 @@ pub fn run(base: &Glb, cfg: &Config, out_dir: &std::path::Path) -> R<Output> {
                 p[1] = (p[1] as f64 * sy) as f32;
             }
         }
+        belt_out = Some(belt.clone());
+        buckle_out = Some(buckle.clone());
         entries.extend(mesh_entries("belt", &belt));
         entries.push(("belt_base".into(), one()));
         entries.extend(mesh_entries("buckle", &buckle));
@@ -660,5 +686,5 @@ pub fn run(base: &Glb, cfg: &Config, out_dir: &std::path::Path) -> R<Output> {
     w("geom.npz", write_npz(&entries))?;
     let spec = json!({"hide_prims": cfg.hide_prims, "items": items});
     w("spec.json", serde_json::to_vec_pretty(&spec).unwrap())?;
-    Ok(Output { mesh, spec })
+    Ok(Output { mesh, belt: belt_out, buckle: buckle_out, spec })
 }

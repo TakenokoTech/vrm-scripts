@@ -30,9 +30,11 @@ fn golden() {
     // (2) downstream loft against skirt_pos
     let gold: Vec<f32> = std::fs::read(format!("{d}/skirt-pos.bin")).unwrap().chunks(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
     let loops: Vec<(Vec<f64>, Vec<f64>)> = (0..43).map(|k| (sm[k].clone(), raw[k].clone())).collect();
-    let ys_mine = skirtgen::ring_heights(0.518, 1.030, 0.012);
+    let s = ys[0] / 0.518; // hips scale of the reference run (hem is scaled, the ring step is not)
+    eprintln!("hips scale s = {s:.9}  (hips_y = {:.7})", s * 0.841);
+    let ys_mine = skirtgen::ring_heights(0.518 * s, 1.030 * s, 0.012);
     eprintln!("ring heights: mine {} vs ref {} ; max |dy| {:.3e}", ys_mine.len(), ys.len(), ys.iter().zip(&ys_mine).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max));
-    let m = skirtgen::loft_from_loops(&loops, &ys, &cfg(json!({})), 1.0).unwrap();
+    let m = skirtgen::loft_from_loops(&loops, &ys, &cfg(json!({})), s).unwrap();
     let (mut dmax, mut at) = (0f64, 0usize);
     for (i, p) in m.pos.iter().enumerate() {
         for a in 0..3 {

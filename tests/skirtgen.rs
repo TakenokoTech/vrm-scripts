@@ -158,7 +158,7 @@ fn outputs_are_written_and_numpy_readable_layout() {
     let z = std::fs::read(d.join("geom.npz")).unwrap();
     assert_eq!(&z[..4], b"PK\x03\x04");
     assert_eq!(&z[z.len() - 22..z.len() - 18], b"PK\x05\x06");
-    assert_eq!(u16::from_le_bytes([z[z.len() - 12], z[z.len() - 11]]), 5); // pos, nrm, uv, idx, base
+    assert_eq!(u16::from_le_bytes([z[z.len() - 12], z[z.len() - 11]]), 15); // belt and buckle are on by default
 }
 
 #[test]
@@ -187,7 +187,7 @@ fn front_ease_band_is_not_scaled_by_hips() {
 fn belt_and_buckle_follow_the_reference_layout() {
     let g = body(0.10);
     let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join("skirtgen-belt");
-    let out = skirtgen::run(&g, &config(json!({"belt_y0": 0.925, "belt_y1": 0.955})), &d).unwrap();
+    let out = skirtgen::run(&g, &config(json!({})), &d).unwrap(); // defaults: belt_y0 0.918, belt_y1 0.962
     let items = out.spec["items"].as_array().unwrap();
     let flips: Vec<_> = items.iter().map(|i| (i["name"].as_str().unwrap(), i["flip_winding"].as_bool().unwrap())).collect();
     assert_eq!(flips, [("skirt", true), ("belt", true), ("buckle", false)]);
@@ -219,4 +219,27 @@ fn belt_buckle_geometry_numbers() {
     assert!((b.pos[0][2] as f64 - z1).abs() < 1e-6 && (b.pos[11][2] as f64 - z0).abs() < 1e-6);
     // star tips at +-0.030 (outer), points up first: vertex 1 is at angle pi/2
     assert!((b.pos[1][1] as f64 - (0.940 + 0.030)).abs() < 1e-6 && b.pos[1][0].abs() < 1e-6);
+}
+
+#[test]
+fn belt_can_be_disabled_and_follows_the_skirt() {
+    let g = body(0.10);
+    let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join("skirtgen-nobelt");
+    let off = skirtgen::run(&g, &config(json!({"belt": false})), &d).unwrap();
+    assert!(off.belt.is_none() && off.buckle.is_none() && off.spec["items"].as_array().unwrap().len() == 1);
+    let d2 = Path::new(env!("CARGO_TARGET_TMPDIR")).join("skirtgen-belt2");
+    let out = skirtgen::run(&g, &config(json!({"wave": []})), &d2).unwrap();
+    let (belt, buckle) = (out.belt.unwrap(), out.buckle.unwrap());
+    // skirt radius at y = 0.940 by interpolation between rings (no wave); belt middle row = that + 6 mm
+    let ring = |k: usize| (radius(out.mesh.pos[k * 128]), out.mesh.pos[k * 128][1] as f64);
+    let k = ((0.940 - 0.518) / 0.012) as usize;
+    let ((r0, y0), (r1, y1)) = (ring(k), ring(k + 1));
+    let r_skirt = r0 + (r1 - r0) * (0.940 - y0) / (y1 - y0);
+    let r_belt = radius(belt.pos[2 * 128]);
+    assert!((r_belt - (r_skirt + 0.006)).abs() < 5e-4, "belt {r_belt} skirt {r_skirt}");
+    assert!((belt.pos[2 * 128][1] as f64 - 0.940).abs() < 1e-6);
+    assert!((belt.pos[0][1] as f64 - 0.918).abs() < 1e-6 && (belt.pos[4 * 128][1] as f64 - 0.962).abs() < 1e-6);
+    // buckle front face z = cz + r(0.94, theta=0) + 0.006 + 0.0015
+    let z1 = buckle.pos[0][2] as f64;
+    assert!((z1 - (0.008 + r_skirt + 0.006 + 0.0015)).abs() < 5e-4, "{z1}");
 }

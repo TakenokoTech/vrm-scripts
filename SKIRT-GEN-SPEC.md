@@ -74,9 +74,14 @@ triangles of the skin prim (the prim whose material name contains `skin_material
 ## 4. Loft generation
 
 1. The height sequence runs from hem to top in ring_step increments (43 rings with the Raimu config).
+   `hem` and `top` are multiplied by the hips ratio s = hips_y / hips_ref; `ring_step` is not
+   (heights = hem*s + k*ring_step while below top*s). Verified byte-for-byte against the reference
+   (Raimu s = 1.000249995).
 2. Each ring's radius = smoothed contour + ease_at(y) (linear interpolation of the profile, times
    ease_scale; front_ease is in §4.1).
-3. After smoothing in the height direction with a window-3 average (at the first and last ring the window
+3. (Confirmed: the per-ring radius is built first as smoothed contour + ease_at(y), and **that sum** is
+   smoothed in the height direction; the guard is max(window-3 average, raw contour + ease_at(y)).)
+   After smoothing in the height direction with a window-3 average (at the first and last ring the window
    shrinks and averages only the available rows; values are not replicated), apply the **lower guard**:
    radius = max(smoothed value, raw contour + ease_at(y)). Smoothing must not go below the measurement
    (prevents the return of static penetration. Acceptance must always be by independent measurement).
@@ -87,7 +92,11 @@ triangles of the skin prim (the prim whose material name contains `skin_material
 5. UV = (i/segments, (y-hem)/(top-hem)). Normals are the vertex average of the face normals (the sign
    assumes the outward direction is restored by the winding flip on the attachment side; same direction as
    the current implementation).
-6. Port the current generation formulas for the belt and buckle as they are (belt4_geometry /
+6. (Belt constants: BELT_Y0 = 0.918, BELT_Y1 = 0.962, Raimu-scale absolute heights. The belt's loops are measured
+   on the generated skirt with `_polar_loop`: the crossings of the skirt triangle edges with the 5 planes
+   y-4mm..y+4mm (2 mm steps) are pooled, crossings with radius >= 0.165 are dropped, empty angle bins are
+   interpolated along the circumference, and the circular kernel [1,2,3,2,1]/9 is applied; it returns
+   (angles, radii).) Port the current generation formulas for the belt and buckle as they are (belt4_geometry /
    buckle4_geometry in `tools/raimu_finish3_paint.py`; parts that follow the skirt surface; the belt must be
    rebuilt from the new skirt's contour).
 
