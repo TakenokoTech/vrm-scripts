@@ -514,11 +514,10 @@ pub struct Trace {
     pub rep: Vec<V3>,
 }
 
-/// Run the job like the reference harness: for k in 0..steps { motion(t=k*dt); manager.update(dt);
+/// Run the job like the reference harness: for k in 0..=steps { motion(t=k*dt); manager.update(dt);
 /// if k % every == 0 { scene.updateMatrixWorld(true); record } }. Frame 0 is therefore k=0 (after one update).
 pub fn simulate(m: &Model, job: &Job, overrides: &[Override]) -> R<Trace> {
-    if job.steps == 0 { return Err("steps must be >= 1".into()); }
-    let sel = select(m, &job.match_)?;
+        let sel = select(m, &job.match_)?;
     let mut sim = Sim::new(m, overrides)?;
     let joint_nodes: Vec<usize> = sel.chains.iter().flat_map(|c| {
         let n = c.1.len();
@@ -526,7 +525,7 @@ pub fn simulate(m: &Model, job: &Job, overrides: &[Override]) -> R<Trace> {
     }).collect();
     let ends: Vec<usize> = sel.chains.iter().map(|c| *c.1.last().unwrap()).collect();
     let mut tr = Trace { frames: vec![], positions: vec![], joint_nodes: joint_nodes.clone(), rep: vec![] };
-    for k in 0..job.steps {
+    for k in 0..=job.steps {
         sim.apply_motion(job, k as f64 * job.dt);
         sim.step(job.dt, true);
         let rec = k % job.record_every == 0;
@@ -547,7 +546,7 @@ pub fn simulate(m: &Model, job: &Job, overrides: &[Override]) -> R<Trace> {
 fn rigid_final(m: &Model, job: &Job) -> R<V3> {
     let sel = select(m, &job.match_)?;
     let mut sim = Sim::new(m, &[])?;
-    sim.apply_motion(job, (job.steps - 1) as f64 * job.dt);
+    sim.apply_motion(job, job.steps as f64 * job.dt);
     let w = sim.full_world();
     let mut a = [0.0; 3];
     for c in &sel.chains { a = add(a, pos(&w[*c.1.last().unwrap()])); }
@@ -572,13 +571,13 @@ impl<'a> Ctx<'a> {
     pub fn new(m: &'a Model, job: &'a Job) -> R<Ctx<'a>> {
         let rigid_end = rigid_final(m, job)?;
         let sim = Sim::new(m, &[])?;
-        let (mut pivot, mut axis, mut theta, mut sign) = ([0.0; 3], [0.0, 1.0, 0.0], vec![0.0; job.steps], 1.0);
+        let (mut pivot, mut axis, mut theta, mut sign) = ([0.0; 3], [0.0, 1.0, 0.0], vec![0.0; job.steps + 1], 1.0);
         if let Some(e) = job.motion.first() {
             pivot = sim.node_pos(e.node);
             let mut a = [0.0; 3];
             a[e.axis] = 1.0;
             axis = xdir(&sim.world[e.node], a);
-            theta = (0..job.steps).map(|k| e.at(k as f64 * job.dt)).collect();
+            theta = (0..=job.steps).map(|k| e.at(k as f64 * job.dt)).collect();
             let peak = theta.iter().cloned().fold(0.0, |a: f64, b| if b.abs() > a.abs() { b } else { a });
             if peak < 0.0 { sign = -1.0; }
         }

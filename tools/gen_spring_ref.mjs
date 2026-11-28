@@ -44,7 +44,7 @@ const rest = model.nodes.map((n) => new THREE.Quaternion().fromArray(n.rotation 
 const recIdx = ext.springs.filter((s) => model.nodes[s.joints[0].node].name.includes(job.match)).flatMap((s) => s.joints.map((j) => j.node));
 const frames = [];
 // Same loop as the real harness: motion(t=k*dt) -> update(dt) -> (every N) scene.updateMatrixWorld(true) + record.
-for (let k = 0; k < job.steps; k++) {
+for (let k = 0; k <= job.steps; k++) {
   const t = k * job.dt;
   for (const e of motion) objs[e.idx].quaternion.copy(rest[e.idx]);
   for (const e of motion) { const ax = new THREE.Vector3(); ax[e.axis] = 1; objs[e.idx].quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(ax, at(e.keys, t))); }
