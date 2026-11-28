@@ -79,7 +79,7 @@ fn gen(g: &Glb, c: &Config) -> skirtgen::Mesh {
 fn ring_count_radius_uv_and_wave() {
     let m = gen(&body(0.10), &config(json!({})));
     assert_eq!(m.pos.len(), 43 * 128); // 5504 vertices for the Raimu config
-    assert_eq!(m.idx.len(), 42 * 128 * 2);
+    assert_eq!(m.idx.len(), 42 * 128 * 2); // 10752 triangles = 32256 flat indices
     for (k, ring) in m.pos.chunks(128).enumerate() {
         let y = 0.518 + 0.012 * k as f64;
         for p in ring {
@@ -151,9 +151,33 @@ fn outputs_are_written_and_numpy_readable_layout() {
     let out = skirtgen::run(&g, &config(json!({})), &d).unwrap();
     for f in ["geom.npz", "skirt-tex.png", "spec.json"] { assert!(d.join(f).exists(), "{f}"); }
     assert_eq!(out.spec["items"][0]["flip_winding"], json!(true));
+    assert!(Path::new(out.spec["items"][0]["npz"].as_str().unwrap()).is_absolute());
+    assert!(Path::new(out.spec["items"][0]["texture_png"].as_str().unwrap()).is_absolute());
     assert_eq!(out.spec["hide_prims"], json!(["A"]));
     let z = std::fs::read(d.join("geom.npz")).unwrap();
     assert_eq!(&z[..4], b"PK\x03\x04");
     assert_eq!(&z[z.len() - 22..z.len() - 18], b"PK\x05\x06");
     assert_eq!(u16::from_le_bytes([z[z.len() - 12], z[z.len() - 11]]), 4); // pos, nrm, uv, idx
+}
+
+#[test]
+fn contour_median_window_trails_the_bin() {
+    // reference: pad the last 9 values in front and take [i, i+9) -> bins i-9..i-1; then a centred mean of 5
+    let raw: Vec<f64> = (0..128).map(|i| i as f64).collect();
+    let sm = skirtgen::smooth_contour(&raw);
+    for i in 12..120 {
+        assert_eq!(sm[i], i as f64 - 5.0, "bin {i}"); // median of i-9..i-1 is i-5; the centred mean keeps it
+    }
+    assert_eq!(skirtgen::smooth_height(&[vec![0.0], vec![3.0], vec![6.0], vec![9.0], vec![12.0]]).concat(), vec![1.5, 3.0, 6.0, 9.0, 10.5]);
+}
+
+#[test]
+fn front_ease_band_is_not_scaled_by_hips() {
+    let g = base_glb(0.4205, cylinder(0.10, 0.05, 0.7, 96, 40, 0..0));
+    let plain = gen(&g, &config(json!({"wave": []})));
+    let wide = gen(&g, &config(json!({"wave": [], "front_ease": 0.012})));
+    // rings span y 0.259..0.515, entirely below the unscaled band (0.66..0.99): no ring may change.
+    // (If the band were scaled by 0.5 it would be 0.33..0.495 and the upper rings would widen.)
+    let max_diff = (0..22).map(|k| (radius(wide.pos[k * 128]) - radius(plain.pos[k * 128])).abs()).fold(0.0, f64::max);
+    assert!(max_diff < 1e-9, "{max_diff}");
 }

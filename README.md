@@ -42,4 +42,4 @@ vrm-skirtgen <base.vrm> --config config.json --out-dir dir   # geom.npz, skirt-t
 
 Skirt loft from the base skin mesh (`SKIRT-GEN-SPEC.md` §3-§5). **Not complete**: the belt and buckle geometry/textures are not implemented
 (the spec refers to Python formulas that are not in this repository), the skirt texture is a placeholder, and
-the SHA-256 acceptance (§7) has not been run. See the PR description for the open questions.
+the SHA-256 acceptance (§7) is run by the maintainer on the real base.

@@ -102,9 +102,27 @@ pub fn body_loop(tris: &[[V3; 3]], y: f64, segs: usize, c: [f64; 2]) -> R<(Vec<f
         let (a, b) = (best[(i + segs - prev) % segs], best[(i + next) % segs]);
         raw[i] = a + (b - a) * prev as f64 / (prev + next) as f64;
     }
-    let med9: Vec<f64> = (0..segs).map(|i| median(&(0..9).map(|k| raw[(i + segs + k - 4) % segs]).collect::<Vec<_>>())).collect();
-    let smooth = (0..segs).map(|i| (0..5).map(|k| med9[(i + segs + k - 2) % segs]).sum::<f64>() / 5.0).collect();
+    let smooth = smooth_contour(&raw);
     Ok((smooth, raw))
+}
+
+/// Circular median over the 9 bins i-9..i-1 (the reference prepends the last 9 values and takes [i, i+9),
+/// so the window trails bin i), then a centred circular moving average of 5.
+pub fn smooth_contour(raw: &[f64]) -> Vec<f64> {
+    let n = raw.len();
+    let med9: Vec<f64> = (0..n).map(|i| median(&(0..9).map(|k| raw[(i + n + k - 9) % n]).collect::<Vec<_>>())).collect();
+    (0..n).map(|i| (0..5).map(|k| med9[(i + n + k - 2) % n]).sum::<f64>() / 5.0).collect()
+}
+
+/// Window-3 average along height; at the ends the window shrinks (no replication).
+pub fn smooth_height(rows: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let k = rows.len();
+    (0..k)
+        .map(|r| {
+            let (lo, hi) = (r.saturating_sub(1), (r + 1).min(k - 1));
+            (0..rows[r].len()).map(|i| (lo..=hi).map(|q| rows[q][i]).sum::<f64>() / (hi - lo + 1) as f64).collect()
+        })
+        .collect()
 }
 
 fn interp(x: f64, pts: &[[f64; 2]]) -> f64 {
@@ -149,16 +167,15 @@ pub fn loft(tris: &[[V3; 3]], cfg: &Config, hips_y: f64) -> R<Mesh> {
             guard[ri][i] = raw[i] + ease_at(y);
         }
     }
-    // window-3 smoothing along height (edge values replicated), then the lower guard
+    let sm = smooth_height(&smooth);
     let mut rad = vec![vec![0.0; n]; k];
     for ri in 0..k {
         for i in 0..n {
-            let (a, b) = (smooth[ri.saturating_sub(1)][i], smooth[(ri + 1).min(k - 1)][i]);
-            rad[ri][i] = ((a + smooth[ri][i] + b) / 3.0).max(guard[ri][i]);
+            rad[ri][i] = sm[ri][i].max(guard[ri][i]);
         }
     }
     if cfg.front_ease > 0.0 {
-        let (y0, y1) = (0.66 * s, 0.99 * s);
+        let (y0, y1) = (0.66, 0.99); // not scaled by hips (reference behaviour)
         for (ri, &y) in ys.iter().enumerate() {
             let band = ((y - y0) / 0.06).clamp(0.0, 1.0).min(((y1 - y) / 0.06).clamp(0.0, 1.0));
             for i in 0..n {
@@ -282,23 +299,54 @@ pub fn mesh_entries(prefix: &str, m: &Mesh) -> Vec<(String, Vec<u8>)> {
         (format!("{prefix}_pos"), npy("<f4", &[m.pos.len(), 3], &f32b(m.pos.iter().flatten().copied()))),
         (format!("{prefix}_nrm"), npy("<f4", &[m.nrm.len(), 3], &f32b(m.nrm.iter().flatten().copied()))),
         (format!("{prefix}_uv"), npy("<f4", &[m.uv.len(), 2], &f32b(m.uv.iter().flatten().copied()))),
-        (format!("{prefix}_idx"), npy("<i4", &[m.idx.len(), 3], &m.idx.iter().flatten().flat_map(|&i| (i as i32).to_le_bytes()).collect::<Vec<u8>>())),
+        (format!("{prefix}_idx"), npy("<u4", &[m.idx.len() * 3], &m.idx.iter().flatten().flat_map(|i| i.to_le_bytes()).collect::<Vec<u8>>())),
     ]
 }
 
-/// Placeholder weave texture (canvas size, stripe/seam layout and RNG are NOT from the reference).
-pub fn skirt_texture(w: u32, h: u32) -> image::RgbImage {
+/// Skirt texture, 1024x1024: base (38,36,46), blurred +-7% noise, sinusoidal folds (stronger toward the hem),
+/// a waist seam band on the top 14 rows, a hem line on the bottom 10 rows and short ticks every 128 px under
+/// the seam. Follows the reference's described layout; pixel-exactness is not required (spec §6).
+pub fn skirt_texture() -> image::RgbImage {
+    const N: usize = 1024;
     let mut s = 11u64;
-    image::RgbImage::from_fn(w, h, |x, y| {
-        s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        let noise = 1.0 + 0.07 * (((s >> 33) as f64 / (1u64 << 31) as f64) * 2.0 - 1.0);
-        let v = 1.0 - y as f64 / h as f64; // v = 0 at the hem (bottom row)
-        let mut k = noise;
-        if (x as f64 / w as f64 * 64.0).fract() < 0.08 { k *= 0.88; } // vertical fold stripes
-        if v > 0.965 { k *= 0.8; } // waist seam band
-        if v < 0.012 { k *= 0.75; } // hem line
-        let c = |b: f64| (b * k).round().clamp(0.0, 255.0) as u8;
-        image::Rgb([c(38.0), c(36.0), c(46.0)])
+    let mut noise: Vec<f64> = (0..N * N)
+        .map(|_| {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((s >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0
+        })
+        .collect();
+    // separable gaussian blur, sigma 1.2 (radius 4), edges clamped
+    let k: Vec<f64> = (-4i32..=4).map(|d| (-(d * d) as f64 / (2.0 * 1.2 * 1.2)).exp()).collect();
+    let ks: f64 = k.iter().sum();
+    for horizontal in [true, false] {
+        let src = noise.clone();
+        for y in 0..N {
+            for x in 0..N {
+                let mut a = 0.0;
+                for (j, w) in k.iter().enumerate() {
+                    let d = j as i32 - 4;
+                    let (xx, yy) = if horizontal { ((x as i32 + d).clamp(0, N as i32 - 1) as usize, y) } else { (x, (y as i32 + d).clamp(0, N as i32 - 1) as usize) };
+                    a += w * src[yy * N + xx];
+                }
+                noise[y * N + x] = a / ks;
+            }
+        }
+    }
+    let tau = 2.0 * std::f64::consts::PI;
+    image::RgbImage::from_fn(N as u32, N as u32, |x, y| {
+        let (u, v) = (x as f64 / N as f64, y as f64 / N as f64); // v: 0 at the waist (top row) .. 1 at the hem
+        let fold = 0.7 * (tau * 14.0 * u + 0.6 * (tau * 3.0 * u).sin()).sin() + 0.3 * (tau * 3.0 * u).sin();
+        let k = 1.0 + 0.07 * noise[y as usize * N + x as usize] + (0.05 + 0.10 * v) * fold * 0.5;
+        let mut c = [38.0 * k, 36.0 * k, 46.0 * k];
+        let (yy, xx) = (y as usize, x as usize);
+        if yy < 14 {
+            c = [24.0, 23.0, 30.0];
+        } else if yy >= N - 10 {
+            c = [28.0, 27.0, 35.0];
+        } else if (18..60).contains(&yy) && xx % 128 < 2 {
+            c = [52.0, 50.0, 62.0];
+        }
+        image::Rgb(c.map(|v| v.round().clamp(0.0, 255.0) as u8))
     })
 }
 
@@ -319,9 +367,11 @@ pub fn run(base: &Glb, cfg: &Config, out_dir: &std::path::Path) -> R<Output> {
     std::fs::create_dir_all(out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
     let w = |name: &str, bytes: Vec<u8>| std::fs::write(out_dir.join(name), bytes).map_err(|e| format!("{name}: {e}"));
     w("geom.npz", write_npz(&mesh_entries("skirt", &mesh)))?;
-    skirt_texture(1024, 1024).save(out_dir.join("skirt-tex.png")).map_err(|e| e.to_string())?;
+    skirt_texture().save(out_dir.join("skirt-tex.png")).map_err(|e| e.to_string())?;
+    let abs = out_dir.canonicalize().map_err(|e| format!("{}: {e}", out_dir.display()))?;
+    let path = |f: &str| abs.join(f).to_string_lossy().into_owned();
     let spec = json!({"hide_prims": cfg.hide_prims, "items": [
-        {"name": "skirt", "npz": "geom.npz", "prefix": "skirt", "texture_png": "skirt-tex.png",
+        {"name": "skirt", "npz": path("geom.npz"), "prefix": "skirt", "texture_png": path("skirt-tex.png"),
          "template_material": cfg.template_material, "flip_winding": true}]});
     w("spec.json", serde_json::to_vec_pretty(&spec).unwrap())?;
     Ok(Output { mesh, spec })
