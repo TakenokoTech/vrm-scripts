@@ -97,8 +97,8 @@ Output JSON shape:
 {"model": "<path>", "garment": "<material name>", "poses": {
   "rest": {"inside_count": 0, "deepest_mm": 0.0, "min_clearance_mm": 6.9,
            "inside_indices": []},
-  "leg_raise_L": {"inside_count": 13, "deepest_mm": 10.7,
-                  "min_clearance_mm": 1.2, "inside_indices": [/* 13 items */]}
+  "leg_raise_L": {"inside_count": 13, "deepest_mm": 10.6,
+                  "min_clearance_mm": 0.5, "inside_indices": [/* 13 items */]}
 }}
 ```
 
@@ -128,16 +128,19 @@ Run check on the following two files and match the expected values.
 **inside_count must match exactly; deepest_mm / min_clearance_mm within ±0.5 mm.**
 
 ### Fixture A: Raimu skirt
+
+(Distance values were corrected after a sign error in the Python reference's point-triangle distance was found;
+the inside counts are unchanged.)
 Input: `costume-line/prototypes/raimu-face1body1-proto-skirt.vrm`
 (garment = `proto_skirt`, 5,504 vertices)
 
 | Pose | inside | deepest | clearance |
 |---|---|---|---|
 | rest | 0 | - | 6.9mm |
-| spine_bend | 0 | - | 6.3mm |
+| spine_bend | 0 | - | 6.2mm |
 | hips_twist | 0 | - | 6.9mm |
-| leg_raise_L | 13 | 10.7mm | 1.2mm |
-| leg_raise_L_deep | 123 | 18.9mm | 0.7mm |
+| leg_raise_L | 13 | 10.6mm | 0.5mm |
+| leg_raise_L_deep | 123 | 18.9mm | 0.1mm |
 
 ### Fixture B: Umi skirt
 Input: `costume-line/prototypes/umi-trim3-proto-skirt.vrm`
@@ -146,7 +149,7 @@ Input: `costume-line/prototypes/umi-trim3-proto-skirt.vrm`
 | Pose | inside | deepest |
 |---|---|---|
 | rest / spine_bend / hips_twist | 0 | - (minimum clearance 6.9mm) |
-| leg_raise_L | 27 | 7.6mm |
+| leg_raise_L | 27 | 7.4mm |
 | leg_raise_L_deep | 131 | 24.0mm |
 
 ### Performance

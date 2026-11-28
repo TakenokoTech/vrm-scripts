@@ -257,37 +257,146 @@ impl Mask {
     }
 }
 
-/// Triangle fill including boundary pixels, with PIL-like integer (truncated) vertices.
-fn fill_tri(m: &mut Mask, p: [[f64; 2]; 3]) {
+// Port of Pillow 10.2.0 `ImagingDrawPolygon` (fill) + `polygon_generic` for RGB images (libImaging/Draw.c),
+// including its float32 arithmetic and corner handling, so triangles rasterize like `ImageDraw.polygon`.
+#[derive(Clone, Copy)]
+struct Edge {
+    x0: i32,
+    y0: i32,
+    xmin: i32,
+    ymin: i32,
+    xmax: i32,
+    ymax: i32,
+    dx: f32,
+}
+
+fn add_edge(x0: i32, y0: i32, x1: i32, y1: i32) -> Edge {
+    Edge {
+        x0,
+        y0,
+        xmin: x0.min(x1),
+        xmax: x0.max(x1),
+        ymin: y0.min(y1),
+        ymax: y0.max(y1),
+        dx: if y0 == y1 { 0.0 } else { (x1 - x0) as f32 / (y1 - y0) as f32 },
+    }
+}
+
+fn round_up(f: f32) -> i32 {
+    (if f >= 0.0 { (f + 0.5).floor() } else { -(f.abs() + 0.5).floor() }) as i32
+}
+fn round_down(f: f32) -> i32 {
+    (if f >= 0.0 { (f - 0.5).ceil() } else { -(f.abs() - 0.5).ceil() }) as i32
+}
+
+fn hline(m: &mut Mask, mut x0: i32, y: i32, mut x1: i32) {
+    if y < 0 || y >= m.h as i32 {
+        return;
+    }
+    if x0 < 0 {
+        x0 = 0;
+    } else if x0 >= m.w as i32 {
+        return;
+    }
+    if x1 < 0 {
+        return;
+    }
+    x1 = x1.min(m.w as i32 - 1);
+    for x in x0..=x1 {
+        m.d[y as usize * m.w + x as usize] = 1;
+    }
+}
+
+/// Vertices are truncated to integers like Pillow's `(int)xy[i]`.
+pub fn fill_tri(m: &mut Mask, p: [[f64; 2]; 3]) {
     if p.iter().any(|v| !v[0].is_finite() || !v[1].is_finite()) {
         return;
     }
-    let q = p.map(|v| [(v[0].clamp(-1e9, 1e9)) as i64 as f64, (v[1].clamp(-1e9, 1e9)) as i64 as f64]);
-    let ymin = q.iter().map(|v| v[1]).fold(f64::INFINITY, f64::min).max(0.0) as i64;
-    let ymax = q.iter().map(|v| v[1]).fold(f64::NEG_INFINITY, f64::max).min(m.h as f64 - 1.0) as i64;
-    for y in ymin..=ymax {
-        let yf = y as f64;
-        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        for (a, b) in [(q[0], q[1]), (q[1], q[2]), (q[2], q[0])] {
-            let (a, b) = if a[1] <= b[1] { (a, b) } else { (b, a) };
-            if yf < a[1] || yf > b[1] {
+    let mut xy = [0i32; 6];
+    for (i, v) in p.iter().enumerate() {
+        xy[2 * i] = v[0].clamp(-1e9, 1e9) as i32;
+        xy[2 * i + 1] = v[1].clamp(-1e9, 1e9) as i32;
+    }
+    let mut e: Vec<Edge> = Vec::with_capacity(3);
+    for i in 0..2 {
+        let (x0, y0, x1, y1) = (xy[i * 2], xy[i * 2 + 1], xy[i * 2 + 2], xy[i * 2 + 3]);
+        if y0 == y1 && i != 0 && y0 == xy[i * 2 - 1] {
+            let last = e.last_mut().unwrap();
+            if x1 > x0 && x0 > xy[i * 2 - 2] {
+                last.xmax = x1;
+                continue;
+            } else if x1 < x0 && x0 < xy[i * 2 - 2] {
+                last.xmin = x1;
                 continue;
             }
-            if a[1] == b[1] {
-                lo = lo.min(a[0].min(b[0]));
-                hi = hi.max(a[0].max(b[0]));
-            } else {
-                let x = a[0] + (yf - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
-                lo = lo.min(x);
-                hi = hi.max(x);
+        }
+        e.push(add_edge(x0, y0, x1, y1));
+    }
+    if xy[4] != xy[0] || xy[5] != xy[1] {
+        e.push(add_edge(xy[4], xy[5], xy[0], xy[1]));
+    }
+    polygon_generic(m, &e);
+}
+
+fn polygon_generic(m: &mut Mask, e: &[Edge]) {
+    if e.is_empty() {
+        return;
+    }
+    let ysize = m.h as i32;
+    let (mut ymin, mut ymax) = (ysize - 1, 0);
+    let mut table: Vec<Edge> = Vec::with_capacity(3);
+    for ed in e {
+        ymin = ymin.min(ed.ymin);
+        ymax = ymax.max(ed.ymax);
+        if ed.ymin == ed.ymax {
+            hline(m, ed.xmin, ed.ymin, ed.xmax);
+            continue;
+        }
+        table.push(*ed);
+    }
+    ymin = ymin.max(0);
+    ymax = ymax.min(ysize);
+    let mut xx = [0f32; 8];
+    let f = |y: i32, ed: &Edge| (y - ed.y0) as f32 * ed.dx + ed.x0 as f32;
+    for y in ymin..=ymax {
+        let mut j = 0;
+        for i in 0..table.len() {
+            let cur = table[i];
+            if y < cur.ymin || y > cur.ymax {
+                continue;
+            }
+            xx[j] = f(y, &cur);
+            j += 1;
+            if y == cur.ymax && y < ymax {
+                xx[j] = xx[j - 1]; // needed to draw consistent polygons
+                j += 1;
+            } else if cur.dx != 0.0 && xx[j - 1].round() == xx[j - 1] {
+                // connect discontiguous corners
+                for k in 0..i {
+                    let other = table[k];
+                    if (cur.dx > 0.0 && other.dx <= 0.0) || (cur.dx < 0.0 && other.dx >= 0.0) {
+                        continue;
+                    }
+                    if ((y == cur.ymin && y == other.ymin) || (y == cur.ymax && y == other.ymax)) && xx[j - 1] == f(y, &other) {
+                        let off = if y == ymax { -1 } else { 1 };
+                        let (a, b) = (f(y + off, &cur), f(y + off, &other));
+                        xx[k] = if y == cur.ymax {
+                            if cur.dx > 0.0 { (a.max(b) as f64 + 1.0) as f32 } else { (a.min(b) as f64 - 1.0) as f32 }
+                        } else if cur.dx > 0.0 {
+                            a.min(b)
+                        } else {
+                            (a.max(b) as f64 + 1.0) as f32
+                        };
+                        break;
+                    }
+                }
             }
         }
-        if lo <= hi {
-            let x0 = ((lo + 0.5).floor() as i64).max(0);
-            let x1 = ((hi + 0.5).floor() as i64).min(m.w as i64 - 1);
-            for x in x0..=x1 {
-                m.d[y as usize * m.w + x as usize] = 1;
-            }
+        xx[..j].sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let mut i = 1;
+        while i < j {
+            hline(m, round_up(xx[i - 1]), y, round_down(xx[i]));
+            i += 2;
         }
     }
 }
@@ -370,8 +479,9 @@ fn iou_counts(inter: usize, a: usize, b: usize) -> f64 {
     if u == 0 { 0.0 } else { inter as f64 / u as f64 }
 }
 
+/// `np.round` semantics: round half to even.
 fn nearest(x: f64) -> i64 {
-    (x + 0.5).floor() as i64
+    x.round_ties_even() as i64
 }
 
 /// Similarity transform (rotation + uniform scale + translation) taking model eyes to sheet eyes;
@@ -673,6 +783,11 @@ mod tests {
         let a = [[0.0, 1.5, -0.02], [0.0, 1.3, -0.02], [0.0, 1.35, -0.02]];
         let h = hair(a, [[0.; 3]; 3]);
         assert!(h.apply(&cand(0.0, false, 1.0, 2.0), 1.6, -0.06)[1][1] < 1.3);
+    }
+
+    #[test]
+    fn nearest_is_round_half_to_even() {
+        assert_eq!([0.5, 1.5, 2.5, -0.5, -1.5, 2.4, 2.6].map(nearest), [0, 2, 2, 0, -2, 2, 3]);
     }
 
     #[test]

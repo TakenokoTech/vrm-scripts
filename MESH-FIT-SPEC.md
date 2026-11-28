@@ -107,8 +107,11 @@ On a copy of the target prim's vertices, in the order pitch -> mirror -> widen/l
   - front: `sx = cx + x*SC`, `sy = cy - (y - CYT)*SC`
   - back: `sx = cx - x*SC`, `sy = cy - (y - CYT)*SC`
   - side: `sx = cx + z*SC`, `sy = cy - (y - CYT)*SC`
-- The triangle fill rule aims to be equivalent to PIL's ImageDraw.polygon, but pixel-exact match is not
-  required (differences at the edges are absorbed by the tolerance in §7).
+- The triangle fill is PIL's `ImageDraw.polygon(fill=...)` with float64 coordinates as the reference passes
+  them (reference: Pillow 10.2.0). Pillow truncates the vertices to integers and rasterizes with its own
+  scanline rules (float32 edge intersections, corner handling), which the implementation reproduces exactly
+  (a port of `ImagingDrawPolygon` / `polygon_generic`, verified against Pillow 10.2.0). Note that newer
+  Pillow versions (e.g. 13.0.0) rasterize some triangles differently.
 
 ## 6. Scoring (semantics of the current sil_score3 / sil_score2)
 
@@ -120,12 +123,15 @@ Masking is common to the 3 views:
 
 - **front**: map the model mask into sheet coordinates with the similarity transform (rotation +
   uniform scale + translation) taking the 2 model eye points to the 2 sheet eye points (inverse
-  mapping, nearest sampling), and compute IoU within the band of rows 30 to int(chin_front_sheet * 1.30).
+  mapping, nearest sampling with `np.round`, i.e. round-half-to-even), and compute IoU within the
+  half-open band of rows [30, int(chin_front_sheet * 1.30)).
 - **side**: no rotation. Scale = (sheet chin y - sheet eye y) / (model chin y - model eye y),
-  translated so the eyes coincide. The band is rows 0 to int(sheet chin y * 1.28). IoU within it.
+  translated so the eyes coincide (nearest sampling with `np.round`, round-half-to-even). The band is the
+  half-open rows [0, int(sheet chin y * 1.28)). IoU within it. If the union is empty the score is 0.
 - **back**: there are no eyes, so use fixed frames. Cut both the sheet and the model mask with the frame
   (top, anchor): H = anchor - top, rows top to int(anchor + 0.25*H), columns trimmed to the extent of
-  the mask. Resize the cut-out to height 420 by nearest sampling (width int(w * 420 / h), minimum 1),
+  the mask. Resize the cut-out (as a 0/255 image, PIL `resize(..., Image.NEAREST)`, then `> 127`) to
+  height 420 (width int(w * 420 / h), minimum 1),
   place it on a 460 x 460 canvas at top 10, horizontally centered, and compute IoU.
   The frames are `frame_back` sheet / model in the config.
 
