@@ -1,0 +1,159 @@
+use serde_json::{json, Value};
+use std::path::Path;
+use vrm_pen::glb::Glb;
+use vrm_pen::skirtgen::{self, Config};
+
+fn f32s(v: &[f32]) -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() }
+
+/// Open cylinder (radius `r`, axis through (0, *, 0.008), y in [y0, y1], `facets` facets); facets in
+/// `skip` are removed (a gap in the contour).
+fn cylinder(r: f32, y0: f32, y1: f32, facets: usize, rows: usize, skip: std::ops::Range<usize>) -> (Vec<[f32; 3]>, Vec<u32>) {
+    let mut pos = vec![];
+    for k in 0..=rows {
+        for i in 0..facets {
+            let th = 2.0 * std::f32::consts::PI * i as f32 / facets as f32;
+            pos.push([th.sin() * r, y0 + (y1 - y0) * k as f32 / rows as f32, 0.008 + th.cos() * r]);
+        }
+    }
+    let mut idx = vec![];
+    for k in 0..rows {
+        for i in 0..facets {
+            if skip.contains(&i) { continue; }
+            let (a, b) = ((k * facets + i) as u32, (k * facets + (i + 1) % facets) as u32);
+            let (c, d) = (a + facets as u32, b + facets as u32);
+            idx.extend([a, b, c, b, d, c]);
+        }
+    }
+    (pos, idx)
+}
+
+fn base_glb(hips_y: f32, body: (Vec<[f32; 3]>, Vec<u32>)) -> Glb {
+    let mut bin = vec![];
+    let mut views = vec![];
+    let mut accs = vec![];
+    let mut add = |bin: &mut Vec<u8>, data: Vec<u8>, ct: u32, count: usize, ty: &str| -> usize {
+        while bin.len() % 4 != 0 { bin.push(0); }
+        views.push(json!({"buffer":0,"byteOffset":bin.len(),"byteLength":data.len()}));
+        bin.extend(data);
+        accs.push(json!({"bufferView":views.len()-1,"componentType":ct,"count":count,"type":ty}));
+        accs.len() - 1
+    };
+    let p = add(&mut bin, f32s(&body.0.concat()), 5126, body.0.len(), "VEC3");
+    let i = add(&mut bin, body.1.iter().flat_map(|v| v.to_le_bytes()).collect(), 5125, body.1.len(), "SCALAR");
+    let doc = json!({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],
+        "nodes":[{"name":"J_Bip_C_Hips","translation":[0,hips_y,0]},{"name":"Body","mesh":0}],
+        "materials":[{"name":"Body_00_SKIN"}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":p},"indices":i,"material":0}]}],
+        "buffers":[{"byteLength":bin.len()}],"bufferViews":views,"accessors":accs});
+    Glb::parse(&Glb { json: doc, bin }.to_bytes()).unwrap()
+}
+
+fn config(extra: Value) -> Config {
+    let mut c = json!({
+        "skin_material_substr": "Body_00_SKIN", "template_material": "T", "hide_prims": ["A"],
+        "top": 1.030, "hem": 0.518, "ring_step": 0.012, "segments": 128, "centre": [0.0, 0.008],
+        "ease_profile": [[0.518, 0.060], [0.60, 0.038], [0.70, 0.022], [0.80, 0.012], [0.88, 0.009], [0.92, 0.010], [0.97, 0.010], [1.03, 0.011]],
+        "ease_scale": 1.0, "front_ease": 0.0, "wave": [[3, 0.0042], [5, 0.0026], [8, 0.0014]],
+        "wave_fade_top": 0.593, "hips_ref": 0.841
+    });
+    for (k, v) in extra.as_object().unwrap() { c[k] = v.clone(); }
+    Config::parse(&c).unwrap()
+}
+
+fn ease(y: f64) -> f64 {
+    let p = [[0.518, 0.060], [0.60, 0.038], [0.70, 0.022], [0.80, 0.012], [0.88, 0.009], [0.92, 0.010], [0.97, 0.010], [1.03, 0.011]];
+    for w in p.windows(2) { if y <= w[1][0] { return w[0][1] + (w[1][1] - w[0][1]) * (y - w[0][0]) / (w[1][0] - w[0][0]); } }
+    p[7][1]
+}
+
+fn radius(p: [f32; 3]) -> f64 { (p[0] as f64).hypot(p[2] as f64 - 0.008) }
+
+fn body(r: f32) -> Glb { base_glb(0.841, cylinder(r, 0.3, 1.2, 96, 40, 0..0)) }
+
+fn gen(g: &Glb, c: &Config) -> skirtgen::Mesh {
+    let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join("skirtgen");
+    skirtgen::run(g, c, &d).unwrap().mesh
+}
+
+#[test]
+fn ring_count_radius_uv_and_wave() {
+    let m = gen(&body(0.10), &config(json!({})));
+    assert_eq!(m.pos.len(), 43 * 128); // 5504 vertices for the Raimu config
+    assert_eq!(m.idx.len(), 42 * 128 * 2);
+    for (k, ring) in m.pos.chunks(128).enumerate() {
+        let y = 0.518 + 0.012 * k as f64;
+        for p in ring {
+            let (r, want) = (radius(*p), 0.10 + ease(y));
+            // the guard never lets the radius go below body + ease; smoothing may add a little at ease kinks
+            assert!(r >= want - 1.5e-3 && r <= want + 3e-3, "ring {k}: r={r} want={want}");
+        }
+        // wave only below wave_fade_top (0.593): above it the ring is flat
+        if y >= 0.593 { assert!(ring.iter().all(|p| (p[1] as f64 - y).abs() < 1e-6), "ring {k} not flat"); }
+    }
+    assert!(m.pos[..128].iter().any(|p| (p[1] as f64 - 0.518).abs() > 1e-4)); // hem ring is waved
+    assert_eq!((m.uv[0], m.uv[1], m.uv[128]), ([0.0, 0.0], [1.0 / 128.0, 0.0], [0.0, 0.012 / 0.512]));
+    assert!(m.uv.iter().all(|u| (0.0..1.0).contains(&u[1])));
+}
+
+#[test]
+fn normals_point_inward_as_generated() {
+    // the generated winding is flipped by the assembler (flip_winding: true), so normals face the axis
+    let m = gen(&body(0.10), &config(json!({})));
+    let (p, n) = (m.pos[10 * 128 + 20], m.nrm[10 * 128 + 20]);
+    let out = [p[0] as f64, p[2] as f64 - 0.008];
+    assert!(n[0] as f64 * out[0] + n[2] as f64 * out[1] < 0.0, "{n:?}");
+    assert!((n[0].powi(2) + n[1].powi(2) + n[2].powi(2) - 1.0).abs() < 1e-5);
+}
+
+#[test]
+fn heights_scale_with_hips() {
+    // hips at half the reference height: anchors scale by 0.5, the ease amount does not
+    let g = base_glb(0.4205, cylinder(0.10, 0.05, 0.7, 96, 40, 0..0));
+    let m = gen(&g, &config(json!({"wave": []})));
+    assert_eq!(m.pos.len(), 22 * 128); // (0.515 - 0.259) / 0.012 -> 22 rings
+    assert!((m.pos[0][1] as f64 - 0.259).abs() < 1e-6);
+    let r0 = radius(m.pos[0]);
+    assert!((r0 - 0.16).abs() < 2e-3, "hem radius {r0}"); // 0.10 + ease at the (scaled) hem = 0.060
+}
+
+#[test]
+fn contour_gap_is_filled() {
+    // 12 of 96 facets removed (a "leg gap"): the ring must still be round
+    let g = base_glb(0.841, cylinder(0.10, 0.3, 1.2, 96, 40, 10..22));
+    let m = gen(&g, &config(json!({"wave": []})));
+    for ring in m.pos.chunks(128) {
+        let (lo, hi) = ring.iter().map(|p| radius(*p)).fold((f64::MAX, 0f64), |a, r| (a.0.min(r), a.1.max(r)));
+        assert!(hi - lo < 4e-3, "ring not round: {lo}..{hi}");
+    }
+}
+
+#[test]
+fn too_little_coverage_is_an_error() {
+    let g = base_glb(0.841, cylinder(0.10, 0.3, 1.2, 96, 40, 20..96)); // only 20 facets left
+    let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join("skirtgen-err");
+    assert!(skirtgen::run(&g, &config(json!({})), &d).unwrap_err().contains("bins covered"));
+}
+
+#[test]
+fn front_ease_only_widens_the_front_in_its_band() {
+    let (g, plain) = (body(0.10), gen(&body(0.10), &config(json!({"wave": []}))));
+    let wide = gen(&g, &config(json!({"wave": [], "front_ease": 0.012})));
+    let at = |m: &skirtgen::Mesh, y: f64, i: usize| radius(m.pos[((y - 0.518) / 0.012).round() as usize * 128 + i]);
+    assert!((at(&wide, 0.806, 0) - at(&plain, 0.806, 0) - 0.012).abs() < 5e-4); // front, in band
+    assert!((at(&wide, 0.806, 64) - at(&plain, 0.806, 64)).abs() < 5e-4); // back
+    assert!((at(&wide, 0.578, 0) - at(&plain, 0.578, 0)).abs() < 1e-9); // below the band (y < 0.66)
+}
+
+#[test]
+fn outputs_are_written_and_numpy_readable_layout() {
+    let g = body(0.10);
+    let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join("skirtgen-out");
+    let out = skirtgen::run(&g, &config(json!({})), &d).unwrap();
+    for f in ["geom.npz", "skirt-tex.png", "spec.json"] { assert!(d.join(f).exists(), "{f}"); }
+    assert_eq!(out.spec["items"][0]["flip_winding"], json!(true));
+    assert_eq!(out.spec["hide_prims"], json!(["A"]));
+    let z = std::fs::read(d.join("geom.npz")).unwrap();
+    assert_eq!(&z[..4], b"PK\x03\x04");
+    assert_eq!(&z[z.len() - 22..z.len() - 18], b"PK\x05\x06");
+    assert_eq!(u16::from_le_bytes([z[z.len() - 12], z[z.len() - 11]]), 4); // pos, nrm, uv, idx
+}
