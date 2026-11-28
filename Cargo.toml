@@ -20,6 +20,10 @@ name = "vrm-meshfit"
 path = "src/meshfit_main.rs"
 
 [[bin]]
+name = "vrm-skirtgen"
+path = "src/skirtgen_main.rs"
+
+[[bin]]
 name = "vrm-spring"
 path = "src/spring_main.rs"
 

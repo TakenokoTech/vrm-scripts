@@ -5,4 +5,5 @@ pub mod glb;
 pub mod math;
 pub mod render;
 pub mod meshfit;
+pub mod skirtgen;
 pub mod spring;
