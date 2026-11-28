@@ -11,4 +11,6 @@ vrm-pen blend <in.vrm> <out.vrm> --garment proto_skirt --deltas deltas.json
 Exit codes: 0 ok / 1 argument or read error / 2 sanity gate failed.
 
 Tests: `cargo test --release` (synthetic GLB). Performance: `cargo test --release -- --ignored --nocapture perf`.
-Spec §7 validation on the real fixtures is not done yet (files not provided).
+Spec §7 acceptance on the real fixtures (A: Raimu, B: Umi) has been run by the maintainer and passes.
+
+`min_clearance_mm` is `null` when every garment vertex is inside the body.

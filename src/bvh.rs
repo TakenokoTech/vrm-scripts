@@ -244,6 +244,37 @@ mod tests {
         }
     }
 
+
+    /// Independent reference: min over (edge distances, plane projection if it lands inside the face).
+    fn ref_d2(p: V3, t: &Tri) -> f64 {
+        let len = |v: V3| dot(v, v).sqrt();
+        let mut best = f64::INFINITY;
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            let (e, ap) = (sub(b, a), sub(p, a));
+            let k = dot(ap, e) / dot(e, e);
+            let d = if k <= 0.0 { len(ap) } else if k >= 1.0 { len(sub(p, b)) } else { len(cross(ap, e)) / len(e) };
+            best = best.min(d);
+        }
+        let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+        let inside = [(0, 1), (1, 2), (2, 0)].iter().all(|&(i, j)| dot(cross(sub(t[j], t[i]), sub(p, t[i])), n) >= 0.0);
+        if inside {
+            best = best.min(dot(sub(p, t[0]), n).abs() / len(n));
+        }
+        best * best
+    }
+
+    #[test]
+    fn tri_d2_matches_independent_reference() {
+        let mut s = 777;
+        for _ in 0..20000 {
+            let mut v = || [rng(&mut s) * 2.0 - 1.0, rng(&mut s) * 2.0 - 1.0, rng(&mut s) * 2.0 - 1.0];
+            let t = [v(), v(), v()];
+            let p = v();
+            let (a, b) = (tri_d2(p, &t), ref_d2(p, &t));
+            assert!((a - b).abs() < 1e-12, "{a} vs {b} for {t:?} {p:?}");
+        }
+    }
+
     #[test]
     fn point_triangle_regions() {
         let t = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];

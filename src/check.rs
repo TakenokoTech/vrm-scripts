@@ -109,7 +109,7 @@ pub fn run(model: &str, glb: &Glb, garment: &str, body: &str, poses: &[PoseDef])
                 }
             }
             json!({"inside_count": idx.len(), "deepest_mm": finite(deepest * 1000.0),
-                   "min_clearance_mm": finite(clear * 1000.0), "inside_indices": idx})
+                   "min_clearance_mm": if clear.is_finite() { json!(clear * 1000.0) } else { Value::Null }, "inside_indices": idx})
         })
         .collect();
 
