@@ -1,0 +1,238 @@
+{
+ "asset": {
+  "version": "2.0"
+ },
+ "scene": 0,
+ "scenes": [
+  {
+   "nodes": [
+    0
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "name": "Root",
+   "children": [
+    1
+   ]
+  },
+  {
+   "name": "J_Bip_C_Hips",
+   "translation": [
+    0,
+    1,
+    0
+   ],
+   "children": [
+    2,
+    5,
+    8
+   ]
+  },
+  {
+   "name": "Skirt_A_01",
+   "translation": [
+    0.1,
+    -0.05,
+    0.05
+   ],
+   "rotation": [
+    0,
+    0,
+    0.0871557,
+    0.9961947
+   ],
+   "children": [
+    3
+   ]
+  },
+  {
+   "name": "Skirt_A_02",
+   "translation": [
+    0,
+    -0.12,
+    0.01
+   ],
+   "children": [
+    4
+   ]
+  },
+  {
+   "name": "Skirt_A_03_end",
+   "translation": [
+    0,
+    -0.1,
+    0
+   ]
+  },
+  {
+   "name": "Skirt_B_01",
+   "translation": [
+    -0.1,
+    -0.05,
+    0.05
+   ],
+   "children": [
+    6
+   ]
+  },
+  {
+   "name": "Skirt_B_02",
+   "translation": [
+    0.02,
+    -0.12,
+    0
+   ],
+   "children": [
+    7
+   ]
+  },
+  {
+   "name": "Skirt_B_03_end",
+   "translation": [
+    0,
+    -0.1,
+    0.02
+   ]
+  },
+  {
+   "name": "Hair_01",
+   "translation": [
+    0,
+    0.2,
+    0
+   ],
+   "children": [
+    9
+   ]
+  },
+  {
+   "name": "Hair_end",
+   "translation": [
+    0,
+    0.1,
+    0.02
+   ]
+  }
+ ],
+ "extensionsUsed": [
+  "VRMC_springBone",
+  "VRMC_vrm"
+ ],
+ "extensions": {
+  "VRMC_springBone": {
+   "specVersion": "1.0",
+   "colliders": [
+    {
+     "node": 1,
+     "shape": {
+      "sphere": {
+       "offset": [
+        0,
+        -0.2,
+        0.05
+       ],
+       "radius": 0.15
+      }
+     }
+    }
+   ],
+   "colliderGroups": [
+    {
+     "colliders": [
+      0
+     ]
+    }
+   ],
+   "springs": [
+    {
+     "name": "A",
+     "center": 0,
+     "colliderGroups": [
+      0
+     ],
+     "joints": [
+      {
+       "node": 2,
+       "hitRadius": 0.02,
+       "stiffness": 0.5,
+       "dragForce": 0.05,
+       "gravityPower": 0
+      },
+      {
+       "node": 3,
+       "hitRadius": 0.02,
+       "stiffness": 0.5,
+       "dragForce": 0.05,
+       "gravityPower": 0
+      },
+      {
+       "node": 4
+      }
+     ]
+    },
+    {
+     "name": "B",
+     "center": 0,
+     "colliderGroups": [
+      0
+     ],
+     "joints": [
+      {
+       "node": 5,
+       "hitRadius": 0.01,
+       "stiffness": 1.2,
+       "dragForce": 0.3,
+       "gravityPower": 0.4,
+       "gravityDir": [
+        0.2,
+        -1,
+        0
+       ]
+      },
+      {
+       "node": 6,
+       "hitRadius": 0.01,
+       "stiffness": 1.2,
+       "dragForce": 0.3,
+       "gravityPower": 0.4,
+       "gravityDir": [
+        0.2,
+        -1,
+        0
+       ]
+      },
+      {
+       "node": 7
+      }
+     ]
+    },
+    {
+     "name": "H",
+     "center": 0,
+     "joints": [
+      {
+       "node": 8,
+       "stiffness": 0.8,
+       "dragForce": 0.2,
+       "gravityPower": 0.1
+      },
+      {
+       "node": 9
+      }
+     ]
+    }
+   ]
+  },
+  "VRMC_vrm": {
+   "humanoid": {
+    "humanBones": {
+     "hips": {
+      "node": 1
+     }
+    }
+   }
+  }
+ }
+}
