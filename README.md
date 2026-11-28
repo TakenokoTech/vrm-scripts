@@ -52,3 +52,5 @@ Offline springBone simulation matching `@pixiv/three-vrm-springbone` 3.x, with t
 - Motion is a rotation of the normalized humanoid rig, mapped onto the raw bone as three-vrm does (`raw = P^-1 * delta * P * rest`); `"motion_frame": "local"` switches to `rest * delta`. Recorded joints are the spring bones (three-vrm `joints`); `"include_end": true` also records each chain's leaf node.
 - Diagnostics: `vrm-spring inspect` (structure facts) and `vrm-spring diff --ref trace.json` (error under convention variants, per joint / frame).
 - Metric definitions: see `src/spring.rs`.
+
+Library versions: the Raimu fixtures were captured with three-vrm 3.3.1 (springbone); the synthetic references (`tools/gen_spring_ref.mjs`) use springbone 3.6.0. The 3.3.1 -> 3.6.0 spring-bone diff is the `VRMC_springBone_limit` support plus mathematically equivalent rewrites (initial-axis transform, bone-length normalization); the manager and the sphere collider are identical. Both versions match this implementation.
