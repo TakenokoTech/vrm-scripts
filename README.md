@@ -47,3 +47,24 @@ The real-base acceptance (§7, golden SHA-256) is run by the maintainer.
 
 `vrm-skirtgen` config `polar_f64` (default `false`): the belt's polar loop reproduces the reference's numpy 1.26 float32 angle math
 (machine dependent, see the spec copy); `true` computes angle/radius/bin in float64 and matches `tools/polar_loop_oracle.py`'s float64 variant exactly.
+
+## vrm-spring
+
+```
+vrm-spring sim   <model.vrm> --job job.json [--out trace.json]
+vrm-spring batch <model.vrm> --job job.json --presets presets.json [--out scores.json]
+vrm-spring fit   <model.vrm> --job job.json --target target.json [--out result.json]
+```
+
+Offline springBone simulation matching `@pixiv/three-vrm-springbone` 3.x, with trajectory metrics (`max_lag_deg`, `settle_time_s`, `max_disp_m`, `sag_m`) and inverse fitting. Spec: `SPRING-SIM-SPEC.md`.
+
+- `sim` output: `{model, match, dt, steps, every, motion, joints:[names], frames:[frame][joint][x,y,z], metrics}` (same layout as the Raimu reference traces; metres, 5 decimals). Loop: `for k in 0..=steps { motion(t=k*dt); update(dt); if k % every == 0 { updateMatrixWorld; record } }`. Job option `include_end` (default true) records the `_end` nodes too.
+- `fit --target`: a trace file (`frames`, reference or `sim` output) fits by trajectory error (reports `rms_mm`, `max_mm`; `tolerance_mm` default 2). A `{"metrics": {...}}` target is also accepted, but is under-determined. Optional: `bounds`, `free`, `max_evals`.
+- `presets.json` = array of `{"name","overrides":[...]}`.
+- Verified against the real three-vrm-springbone 3.6.0 on a synthetic model (`cargo test --release --test spring`; references regenerated with `tools/gen_spring_ref.mjs`): max error 0 at 1e-5 rounding. `raimu_fixtures_within_2mm` runs on `tests/fixtures/spring-sim/raimu-*` (.vrm + trace) and skips when absent.
+- Verified on the real Raimu fixtures (`raimu_fixtures_within_2mm`, needs the two .vrm files next to the traces in `tests/fixtures/spring-sim/`; .vrm are git-ignored and the test skips without them): max error 0.000 mm at 5-decimal rounding for both. 100 presets x 90 steps: ~0.09 s. `fit` of the sway-soft trace from the sway model recovers stiffness_scale 0.600 / drag 0.100 / gravity 0.200 (max error 0.008 mm).
+- Motion is a rotation of the normalized humanoid rig, mapped onto the raw bone as three-vrm does (`raw = P^-1 * delta * P * rest`); `"motion_frame": "local"` switches to `rest * delta`. Recorded joints are the spring bones (three-vrm `joints`); `"include_end": true` also records each chain's leaf node.
+- Diagnostics: `vrm-spring inspect` (structure facts) and `vrm-spring diff --ref trace.json` (error under convention variants, per joint / frame).
+- Metric definitions: see `src/spring.rs`.
+
+Library versions: the Raimu fixtures were captured with three-vrm 3.3.1 (springbone); the synthetic references (`tools/gen_spring_ref.mjs`) use springbone 3.6.0. The 3.3.1 -> 3.6.0 spring-bone diff is the `VRMC_springBone_limit` support plus mathematically equivalent rewrites (initial-axis transform, bone-length normalization); the manager and the sphere collider are identical. Both versions match this implementation.
