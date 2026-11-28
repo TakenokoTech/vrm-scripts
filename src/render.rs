@@ -74,7 +74,10 @@ pub fn load(g: &Glb) -> Result<Model, String> {
     }
     let (mut pend, mut iris) = (vec![], vec![]);
     let (mut ymin, mut ymax) = (f64::INFINITY, f64::NEG_INFINITY);
-    for r in g.all_prims() {
+    // Draw order is the meshes-array order (canonical per spec); stable, so nodes sharing a mesh keep node order.
+    let mut prims = g.all_prims();
+    prims.sort_by_key(|r| (r.mesh, r.prim));
+    for r in prims {
         let sp = SkinnedPrim::load(g, &r)?;
         let pos = sp.skin_or_raw(&world);
         let mut used = vec![false; pos.len()];

@@ -21,4 +21,4 @@ Spec §7 acceptance on the real fixtures (A: Raimu, B: Umi) has been run by the 
 vrm-render <model.vrm> <out_prefix>   # writes <out_prefix>-{front,back,side,face}.png
 ```
 
-Fixed-framing orthographic textured renderer (no lighting, no anti-aliasing). Not yet validated against the golden images; only synthetic-GLB tests exist (`cargo test --release --test render`).
+Fixed-framing orthographic textured renderer (no lighting, no anti-aliasing). Spec: `GATE-RENDER-SPEC.md`. Acceptance against the golden images was run by the maintainer and passes; synthetic-GLB tests: `cargo test --release --test render`.
