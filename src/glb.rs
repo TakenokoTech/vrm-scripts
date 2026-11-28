@@ -121,25 +121,30 @@ impl Glb {
         Ok((out, i))
     }
 
-    pub fn find_prim(&self, sub: &str) -> Option<PrimRef> {
+    /// All primitives in file order (nodes by index, then their mesh's primitives).
+    pub fn all_prims(&self) -> Vec<PrimRef> {
+        let mut out = vec![];
         for (n, node) in self.arr("nodes").iter().enumerate() {
             let Some(m) = node.get("mesh").and_then(|v| v.as_u64()) else { continue };
-            let prims = self.arr("meshes").get(m as usize)?.get("primitives").and_then(|v| v.as_array())?;
+            let Some(prims) = self.arr("meshes").get(m as usize).and_then(|x| x.get("primitives")).and_then(|v| v.as_array()) else { continue };
             for (p, prim) in prims.iter().enumerate() {
-                let mat = prim.get("material").and_then(|v| v.as_u64()).and_then(|mi| self.arr("materials").get(mi as usize));
-                let name = mat.and_then(|m| m.get("name")).and_then(|v| v.as_str()).unwrap_or("");
-                if name.contains(sub) {
-                    return Some(PrimRef {
-                        node: n,
-                        mesh: m as usize,
-                        prim: p,
-                        skin: node.get("skin").and_then(|v| v.as_u64()).map(|v| v as usize),
-                        material: name.to_string(),
-                    });
-                }
+                let material_idx = prim.get("material").and_then(|v| v.as_u64()).map(|v| v as usize);
+                let name = material_idx.and_then(|mi| self.arr("materials").get(mi)).and_then(|m| m.get("name")).and_then(|v| v.as_str()).unwrap_or("");
+                out.push(PrimRef {
+                    node: n,
+                    mesh: m as usize,
+                    prim: p,
+                    skin: node.get("skin").and_then(|v| v.as_u64()).map(|v| v as usize),
+                    material: name.to_string(),
+                    material_idx,
+                });
             }
         }
-        None
+        out
+    }
+
+    pub fn find_prim(&self, sub: &str) -> Option<PrimRef> {
+        self.all_prims().into_iter().find(|r| r.material.contains(sub))
     }
 
     pub fn prim_json(&self, r: &PrimRef) -> &Value {
@@ -212,6 +217,7 @@ pub struct PrimRef {
     pub prim: usize,
     pub skin: Option<usize>,
     pub material: String,
+    pub material_idx: Option<usize>,
 }
 
 fn comp_size(t: u32) -> R<usize> {
@@ -261,13 +267,22 @@ impl Scene {
 
     /// pose: (node, q_pose). The node rotation is replaced by q_pose ⊗ q_rest.
     pub fn world(&self, pose: &[(usize, Quat)]) -> Vec<Mat4> {
+        self.world_ex(pose, &[])
+    }
+
+    /// Like `world`, with `post` = (node, matrix) multiplied on the right of that node's local matrix
+    /// (after TRS composition, before the parent's).
+    pub fn world_ex(&self, pose: &[(usize, Quat)], post: &[(usize, Mat4)]) -> Vec<Mat4> {
         let mut w = vec![ident(); self.local.len()];
         for &i in &self.order {
             let mut l = self.local[i];
             if let Some((_, qp)) = pose.iter().find(|(n, _)| *n == i) {
                 l.q = qmul(*qp, l.q);
             }
-            let m = from_trs(l.t, l.q, l.s);
+            let mut m = from_trs(l.t, l.q, l.s);
+            if let Some((_, p)) = post.iter().find(|(n, _)| *n == i) {
+                m = mul(&m, p);
+            }
             w[i] = match self.parent[i] {
                 Some(p) => mul(&w[p], &m),
                 None => m,
@@ -335,6 +350,11 @@ impl SkinnedPrim {
             }
         }
         Ok(SkinnedPrim { pos, tris, node: r.node, joints, weights, skin_nodes, ibm })
+    }
+
+    /// Skinned positions; prims without a skin/JOINTS_0 are returned untransformed.
+    pub fn skin_or_raw(&self, world: &[Mat4]) -> Vec<V3> {
+        if self.skin_nodes.is_empty() { self.pos.clone() } else { self.skin(world) }
     }
 
     pub fn skin(&self, world: &[Mat4]) -> Vec<V3> {

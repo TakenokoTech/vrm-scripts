@@ -14,3 +14,11 @@ Tests: `cargo test --release` (synthetic GLB). Performance: `cargo test --releas
 Spec §7 acceptance on the real fixtures (A: Raimu, B: Umi) has been run by the maintainer and passes.
 
 `min_clearance_mm` is `null` when every garment vertex is inside the body.
+
+## vrm-render
+
+```
+vrm-render <model.vrm> <out_prefix>   # writes <out_prefix>-{front,back,side,face}.png
+```
+
+Fixed-framing orthographic textured renderer (no lighting, no anti-aliasing). Spec: `GATE-RENDER-SPEC.md`. Acceptance against the golden images was run by the maintainer and passes; synthetic-GLB tests: `cargo test --release --test render`.
