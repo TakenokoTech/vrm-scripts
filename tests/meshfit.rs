@@ -130,29 +130,56 @@ fn errors() {
     assert!(e.contains("3 entries"), "{e}");
 }
 
+/// Layered grid (`layers` shells at different z) over [x0,x1] x [y0,y1]; returns (positions, indices).
+fn shells(n: usize, layers: usize, (x0, x1): (f32, f32), (y0, y1): (f32, f32), z0: f32, dz: f32) -> (Vec<[f32; 3]>, Vec<u32>) {
+    let (mut pos, mut idx) = (vec![], vec![]);
+    for l in 0..layers {
+        let base = pos.len() as u32;
+        for j in 0..=n {
+            for i in 0..=n {
+                let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
+                pos.push([x0 + (x1 - x0) * u, y0 + (y1 - y0) * v, z0 + dz * l as f32 + ((i * 7 + j * 3) % 11) as f32 * 0.001]);
+            }
+        }
+        for j in 0..n {
+            for i in 0..n {
+                let a = base + (j * (n + 1) + i) as u32;
+                idx.extend([a, a + 1, a + n as u32 + 1, a + 1, a + n as u32 + 2, a + n as u32 + 1]);
+            }
+        }
+    }
+    (pos, idx)
+}
+
 #[test]
 #[ignore]
 fn perf_100_candidates() {
+    // Closer to the real fixture: large static silhouette (head + body), a layered hair shell
+    // (~23k vertices, ~46k triangles, overdraw ~2x), 900x496 canvas and big sheets.
     let d = tmp("perf");
-    let grid = |n: usize, y0: f32, y1: f32| {
-        let mut pos = vec![];
-        for j in 0..=n { for i in 0..=n { pos.push([(i as f32 / n as f32 - 0.5) * 0.6, y0 + (y1 - y0) * j as f32 / n as f32, ((i * 7 + j * 3) % 11) as f32 * 0.002 - 0.01]); } }
-        let mut idx = vec![];
-        for j in 0..n { for i in 0..n { let a = (j * (n + 1) + i) as u32; idx.extend([a, a + 1, a + n as u32 + 1, a + 1, a + n as u32 + 2, a + n as u32 + 1]); } }
-        (pos, idx)
-    };
-    let (bp, bi) = grid(300, 0.0, 1.5); // 180k static tris
-    let (hp, hi) = grid(150, 1.3, 1.7); // 45k hair tris
+    let (bp, bi) = shells(300, 1, (-0.30, 0.30), (0.0, 1.55), 0.0, 0.0); // 180k static tris
+    let env = |k: &str, d: usize| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let (hn, hl) = (env("HAIR_N", 107), env("HAIR_LAYERS", 2));
+    let (hp, hi) = shells(hn, hl, (-0.38, 0.38), (1.15, 1.80), -0.06, 0.12 / (hl.max(2) - 1) as f32);
     let n = hp.len();
     std::fs::write(d.join("hair.glb"), build(&[("Body", bp, bi), ("Hair001", hp, hi)])).unwrap();
-    std::fs::write(d.join("tail.txt"), (0..n).map(|i| if i * 10 >= n * 7 { "1" } else { "0" }).collect::<Vec<_>>().join(" ")).unwrap();
+    // tail = the lower 30% of each layer's vertices (by index within the layer) ~ a contiguous region
+    let per = n / hl;
+    std::fs::write(d.join("tail.txt"), (0..n).map(|i| if (i % per) * 10 >= per * 7 { "1" } else { "0" }).collect::<Vec<_>>().join(" ")).unwrap();
     let cfg = config(&d, "tail.txt");
     let mut c: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
     c["canvas"] = json!({"w": 900, "h": 496, "cx": 450.0, "cy": 248.0, "scale": 942.4, "centre_y": 1.4});
-    for v in ["front", "side", "back"] { sheet(&d.join(format!("sheet-{v}.png")), 900, 496, (300, 40, 600, 450)); }
+    c["eyes_front"] = json!({"model": [[410, 217], [489, 219]], "sheet": [[166, 179], [224, 176]]});
+    c["chin_front_sheet"] = json!(245);
+    c["eye_chin_side"] = json!({"model_eye": [498, 218], "model_chin": [492, 289], "sheet_eye": [226, 189], "sheet_chin": [238, 246]});
+    c["frame_back"] = json!({"sheet": [47, 268], "model": [36, 314]});
+    for v in ["front", "side", "back"] { sheet(&d.join(format!("sheet-{v}.png")), env("SHEET_W", 520) as u32, env("SHEET_H", 320) as u32, (60, 20, 460, 300)); }
     std::fs::write(&cfg, c.to_string()).unwrap();
     let cands: Vec<Value> = (0..100).map(|i| json!({"name": format!("c{i}"), "pitch": -(i as f64) * 0.4, "mirror": i % 2 == 0, "widen": 1.0 + i as f64 * 0.002, "lengthen": 1.1})).collect();
     let t = std::time::Instant::now();
-    run(&d, &cfg, Value::Array(cands), None);
+    let out = run(&d, &cfg, Value::Array(cands.clone()), None);
     eprintln!("100 candidates (incl. load): {:?}", t.elapsed());
+    // determinism guard for optimizations: scores of this run, printed as a checksum
+    let sum: f64 = out.as_array().unwrap().iter().map(|r| r["front"].as_f64().unwrap() + 3.0 * r["side"].as_f64().unwrap() + 7.0 * r["back"].as_f64().unwrap()).sum();
+    eprintln!("score checksum: {sum:.6}");
 }

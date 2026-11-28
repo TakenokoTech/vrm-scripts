@@ -282,13 +282,27 @@ fn add_edge(x0: i32, y0: i32, x1: i32, y1: i32) -> Edge {
     }
 }
 
+// Pillow's ROUND_UP / ROUND_DOWN in float32 arithmetic. The int conversions replace floor/ceil
+// (libm calls on baseline x86-64); all values here are far inside the i32 range.
+#[inline]
 fn round_up(f: f32) -> i32 {
-    (if f >= 0.0 { (f + 0.5).floor() } else { -(f.abs() + 0.5).floor() }) as i32
-}
-fn round_down(f: f32) -> i32 {
-    (if f >= 0.0 { (f - 0.5).ceil() } else { -(f.abs() - 0.5).ceil() }) as i32
+    // f >= 0: floor(f + 0.5) (argument positive, so truncation is floor); f < 0: -floor(|f| + 0.5)
+    if f >= 0.0 { (f + 0.5) as i32 } else { -((-f + 0.5) as i32) }
 }
 
+#[inline]
+fn ceil_i(x: f32) -> i32 {
+    let i = x as i32; // truncation toward zero
+    if (i as f32) < x { i + 1 } else { i }
+}
+
+#[inline]
+fn round_down(f: f32) -> i32 {
+    // f >= 0: ceil(f - 0.5); f < 0: -ceil(|f| - 0.5)
+    if f >= 0.0 { ceil_i(f - 0.5) } else { -ceil_i(-f - 0.5) }
+}
+
+#[inline]
 fn hline(m: &mut Mask, mut x0: i32, y: i32, mut x1: i32) {
     if y < 0 || y >= m.h as i32 {
         return;
@@ -302,40 +316,60 @@ fn hline(m: &mut Mask, mut x0: i32, y: i32, mut x1: i32) {
         return;
     }
     x1 = x1.min(m.w as i32 - 1);
-    for x in x0..=x1 {
-        m.d[y as usize * m.w + x as usize] = 1;
+    if x0 <= x1 {
+        let o = y as usize * m.w;
+        m.d[o + x0 as usize..=o + x1 as usize].fill(1);
     }
 }
 
-/// Vertices are truncated to integers like Pillow's `(int)xy[i]`.
+/// Sentinel for vertices that are not finite (the triangle is skipped, as Pillow would reject it upstream).
+pub const BAD_VERTEX: [i32; 2] = [i32::MIN, i32::MIN];
+
+/// Truncation to integers like Pillow's `(int)xy[i]`.
+#[inline]
+pub fn trunc_vertex(p: [f64; 2]) -> [i32; 2] {
+    if p[0].is_finite() && p[1].is_finite() {
+        [p[0].clamp(-1e9, 1e9) as i32, p[1].clamp(-1e9, 1e9) as i32]
+    } else {
+        BAD_VERTEX
+    }
+}
+
 pub fn fill_tri(m: &mut Mask, p: [[f64; 2]; 3]) {
-    if p.iter().any(|v| !v[0].is_finite() || !v[1].is_finite()) {
+    fill_tri_i(m, p.map(trunc_vertex));
+}
+
+pub fn fill_tri_i(m: &mut Mask, v: [[i32; 2]; 3]) {
+    if v.contains(&BAD_VERTEX) {
         return;
     }
-    let mut xy = [0i32; 6];
-    for (i, v) in p.iter().enumerate() {
-        xy[2 * i] = v[0].clamp(-1e9, 1e9) as i32;
-        xy[2 * i + 1] = v[1].clamp(-1e9, 1e9) as i32;
+    // Triangles that cannot touch the canvas draw nothing (spans stay within the x-range +-1).
+    let (w, h) = (m.w as i32, m.h as i32);
+    if v.iter().all(|p| p[1] < 0) || v.iter().all(|p| p[1] > h) || v.iter().all(|p| p[0] < -2) || v.iter().all(|p| p[0] > w + 1) {
+        return;
     }
-    let mut e: Vec<Edge> = Vec::with_capacity(3);
+    let xy = [v[0][0], v[0][1], v[1][0], v[1][1], v[2][0], v[2][1]];
+    let mut e = [Edge { x0: 0, y0: 0, xmin: 0, ymin: 0, xmax: 0, ymax: 0, dx: 0.0 }; 3];
+    let mut n = 0;
     for i in 0..2 {
         let (x0, y0, x1, y1) = (xy[i * 2], xy[i * 2 + 1], xy[i * 2 + 2], xy[i * 2 + 3]);
         if y0 == y1 && i != 0 && y0 == xy[i * 2 - 1] {
-            let last = e.last_mut().unwrap();
             if x1 > x0 && x0 > xy[i * 2 - 2] {
-                last.xmax = x1;
+                e[n - 1].xmax = x1;
                 continue;
             } else if x1 < x0 && x0 < xy[i * 2 - 2] {
-                last.xmin = x1;
+                e[n - 1].xmin = x1;
                 continue;
             }
         }
-        e.push(add_edge(x0, y0, x1, y1));
+        e[n] = add_edge(x0, y0, x1, y1);
+        n += 1;
     }
     if xy[4] != xy[0] || xy[5] != xy[1] {
-        e.push(add_edge(xy[4], xy[5], xy[0], xy[1]));
+        e[n] = add_edge(xy[4], xy[5], xy[0], xy[1]);
+        n += 1;
     }
-    polygon_generic(m, &e);
+    polygon_generic(m, &e[..n]);
 }
 
 fn polygon_generic(m: &mut Mask, e: &[Edge]) {
@@ -344,7 +378,8 @@ fn polygon_generic(m: &mut Mask, e: &[Edge]) {
     }
     let ysize = m.h as i32;
     let (mut ymin, mut ymax) = (ysize - 1, 0);
-    let mut table: Vec<Edge> = Vec::with_capacity(3);
+    let mut table = [e[0]; 3];
+    let mut tn = 0;
     for ed in e {
         ymin = ymin.min(ed.ymin);
         ymax = ymax.max(ed.ymax);
@@ -352,7 +387,8 @@ fn polygon_generic(m: &mut Mask, e: &[Edge]) {
             hline(m, ed.xmin, ed.ymin, ed.xmax);
             continue;
         }
-        table.push(*ed);
+        table[tn] = *ed;
+        tn += 1;
     }
     ymin = ymin.max(0);
     ymax = ymax.min(ysize);
@@ -360,7 +396,7 @@ fn polygon_generic(m: &mut Mask, e: &[Edge]) {
     let f = |y: i32, ed: &Edge| (y - ed.y0) as f32 * ed.dx + ed.x0 as f32;
     for y in ymin..=ymax {
         let mut j = 0;
-        for i in 0..table.len() {
+        for i in 0..tn {
             let cur = table[i];
             if y < cur.ymin || y > cur.ymax {
                 continue;
@@ -370,7 +406,7 @@ fn polygon_generic(m: &mut Mask, e: &[Edge]) {
             if y == cur.ymax && y < ymax {
                 xx[j] = xx[j - 1]; // needed to draw consistent polygons
                 j += 1;
-            } else if cur.dx != 0.0 && xx[j - 1].round() == xx[j - 1] {
+            } else if cur.dx != 0.0 && (xx[j - 1] as i32) as f32 == xx[j - 1] {
                 // connect discontiguous corners
                 for k in 0..i {
                     let other = table[k];
@@ -392,7 +428,14 @@ fn polygon_generic(m: &mut Mask, e: &[Edge]) {
                 }
             }
         }
-        xx[..j].sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        // insertion sort (j <= 6)
+        for a in 1..j {
+            let mut b = a;
+            while b > 0 && xx[b - 1] > xx[b] {
+                xx.swap(b - 1, b);
+                b -= 1;
+            }
+        }
         let mut i = 1;
         while i < j {
             hline(m, round_up(xx[i - 1]), y, round_down(xx[i]));
@@ -401,68 +444,130 @@ fn polygon_generic(m: &mut Mask, e: &[Edge]) {
     }
 }
 
-fn largest_component(m: &Mask) -> Mask {
-    let (w, h) = (m.w, m.h);
-    let mut label = vec![0u32; w * h];
-    let (mut best, mut best_n, mut next) = (0u32, 0usize, 0u32);
-    let mut stack = vec![];
-    for s in 0..w * h {
-        if m.d[s] == 0 || label[s] != 0 {
-            continue;
-        }
-        next += 1;
-        label[s] = next;
-        stack.push(s);
-        let mut n = 0;
-        while let Some(i) = stack.pop() {
-            n += 1;
-            let (x, y) = (i % w, i / w);
-            let mut go = |j: usize| {
-                if m.d[j] != 0 && label[j] == 0 {
-                    label[j] = next;
-                    stack.push(j);
+struct Runs {
+    row: Vec<u32>, // offsets into x0/x1 per row (h + 1 entries)
+    x0: Vec<u32>,
+    x1: Vec<u32>, // inclusive
+}
+
+fn runs_of(m: &Mask, value: u8) -> Runs {
+    // Words made only of non-`value` bytes / only of `value` bytes (mask bytes are 0 or 1).
+    let (other, same) = if value == 1 { (0u64, 0x0101010101010101u64) } else { (0x0101010101010101u64, 0u64) };
+    let word = |row: &[u8], x: usize| u64::from_ne_bytes(row[x..x + 8].try_into().unwrap());
+    let mut r = Runs { row: Vec::with_capacity(m.h + 1), x0: vec![], x1: vec![] };
+    for y in 0..m.h {
+        r.row.push(r.x0.len() as u32);
+        let row = &m.d[y * m.w..(y + 1) * m.w];
+        let mut x = 0;
+        while x < m.w {
+            while x + 8 <= m.w && word(row, x) == other {
+                x += 8;
+            }
+            if x >= m.w {
+                break;
+            }
+            if row[x] != value {
+                x += 1;
+                continue;
+            }
+            let s = x;
+            loop {
+                while x + 8 <= m.w && word(row, x) == same {
+                    x += 8;
                 }
-            };
-            if x > 0 { go(i - 1) }
-            if x + 1 < w { go(i + 1) }
-            if y > 0 { go(i - w) }
-            if y + 1 < h { go(i + w) }
-        }
-        if n > best_n {
-            best_n = n;
-            best = next;
+                if x < m.w && row[x] == value {
+                    x += 1;
+                } else {
+                    break;
+                }
+            }
+            r.x0.push(s as u32);
+            r.x1.push(x as u32 - 1);
         }
     }
-    Mask { w, h, d: label.iter().map(|&l| (best != 0 && l == best) as u8).collect() }
+    r.row.push(r.x0.len() as u32);
+    r
+}
+
+fn uf_find(p: &mut [u32], mut i: u32) -> u32 {
+    while p[i as usize] != i {
+        p[i as usize] = p[p[i as usize] as usize];
+        i = p[i as usize];
+    }
+    i
+}
+
+/// Union-find over 4-connected runs (runs on adjacent rows connect when their column ranges overlap).
+/// Roots are always the smallest run index of the component.
+fn link_runs(r: &Runs, h: usize) -> Vec<u32> {
+    let mut p: Vec<u32> = (0..r.x0.len() as u32).collect();
+    for y in 1..h {
+        let (mut i, ie) = (r.row[y - 1] as usize, r.row[y] as usize);
+        let (mut j, je) = (r.row[y] as usize, r.row[y + 1] as usize);
+        while i < ie && j < je {
+            if r.x0[i] <= r.x1[j] && r.x0[j] <= r.x1[i] {
+                let (a, b) = (uf_find(&mut p, i as u32), uf_find(&mut p, j as u32));
+                if a != b {
+                    p[a.max(b) as usize] = a.min(b);
+                }
+            }
+            if r.x1[i] < r.x1[j] { i += 1 } else { j += 1 }
+        }
+    }
+    p
+}
+
+fn largest_component(m: &Mask) -> Mask {
+    let (w, h) = (m.w, m.h);
+    let r = runs_of(m, 1);
+    let n = r.x0.len();
+    let mut p = link_runs(&r, h);
+    let mut size = vec![0usize; n];
+    for i in 0..n {
+        let root = uf_find(&mut p, i as u32) as usize;
+        size[root] += (r.x1[i] - r.x0[i] + 1) as usize;
+    }
+    let (mut best, mut best_n) = (usize::MAX, 0usize);
+    for i in 0..n {
+        if size[i] > best_n {
+            best_n = size[i];
+            best = i;
+        }
+    }
+    let mut out = Mask::new(w, h);
+    for y in 0..h {
+        for i in r.row[y] as usize..r.row[y + 1] as usize {
+            if best != usize::MAX && uf_find(&mut p, i as u32) as usize == best {
+                out.d[y * w + r.x0[i] as usize..=y * w + r.x1[i] as usize].fill(1);
+            }
+        }
+    }
+    out
 }
 
 /// Background not 4-connected to the border becomes foreground.
 fn fill_holes(m: &Mask) -> Mask {
     let (w, h) = (m.w, m.h);
-    let mut seen = vec![false; w * h];
-    let mut stack = vec![];
-    let push = |i: usize, seen: &mut Vec<bool>, stack: &mut Vec<usize>| {
-        if m.d[i] == 0 && !seen[i] {
-            seen[i] = true;
-            stack.push(i);
-        }
-    };
-    for x in 0..w {
-        push(x, &mut seen, &mut stack);
-        push((h - 1) * w + x, &mut seen, &mut stack);
-    }
+    let r = runs_of(m, 0);
+    let n = r.x0.len();
+    let mut p = link_runs(&r, h);
+    let mut seeded = vec![false; n];
     for y in 0..h {
-        push(y * w, &mut seen, &mut stack);
-        push(y * w + w - 1, &mut seen, &mut stack);
+        for i in r.row[y] as usize..r.row[y + 1] as usize {
+            if y == 0 || y == h - 1 || r.x0[i] == 0 || r.x1[i] as usize == w - 1 {
+                seeded[uf_find(&mut p, i as u32) as usize] = true;
+            }
+        }
     }
-    while let Some(i) = stack.pop() {
-        let (x, y) = (i % w, i / w);
-        if x > 0 { push(i - 1, &mut seen, &mut stack) }
-        if x + 1 < w { push(i + 1, &mut seen, &mut stack) }
-        if y > 0 { push(i - w, &mut seen, &mut stack) }
-        if y + 1 < h { push(i + w, &mut seen, &mut stack) }
+    let mut out = Mask { w, h, d: vec![1; w * h] };
+    for y in 0..h {
+        for i in r.row[y] as usize..r.row[y + 1] as usize {
+            if seeded[uf_find(&mut p, i as u32) as usize] {
+                out.d[y * w + r.x0[i] as usize..=y * w + r.x1[i] as usize].fill(0);
+            }
+        }
     }
-    Mask { w, h, d: (0..w * h).map(|i| (m.d[i] != 0 || !seen[i]) as u8).collect() }
+    out
 }
 
 pub fn clean(m: &Mask) -> Mask {
@@ -484,8 +589,62 @@ fn nearest(x: f64) -> i64 {
     x.round_ties_even() as i64
 }
 
+/// Inclusive bounding box (x0, y0, x1, y1) of the foreground pixels.
+fn bbox(m: &Mask) -> Option<(usize, usize, usize, usize)> {
+    let (mut x0, mut x1, mut y0, mut y1) = (usize::MAX, 0, usize::MAX, 0);
+    for y in 0..m.h {
+        let row = &m.d[y * m.w..(y + 1) * m.w];
+        if let Some(f) = row.iter().position(|&v| v != 0) {
+            let l = row.iter().rposition(|&v| v != 0).unwrap();
+            x0 = x0.min(f);
+            x1 = x1.max(l);
+            y0 = y0.min(y);
+            y1 = y;
+        }
+    }
+    (y0 != usize::MAX).then_some((x0, y0, x1, y1))
+}
+
+fn count_rows(m: &Mask, y0: usize, y1: usize) -> usize {
+    m.d[y0 * m.w..y1.max(y0) * m.w].iter().map(|&v| (v != 0) as usize).sum()
+}
+
+/// Sheet-space pixel window (x0, y0, x1, y1; inclusive, clipped to the sheet and the row band) that can
+/// receive model foreground: the forward image of the model's bounding box (expanded by the 0.5 px
+/// nearest-sampling reach and a safety margin).
+fn window(sheet: &Mask, model: &Mask, rows: (usize, usize), fwd: impl Fn(f64, f64) -> (f64, f64), reach: f64) -> Option<(usize, usize, usize, usize)> {
+    let (bx0, by0, bx1, by1) = bbox(model)?;
+    let (lx, hx, ly, hy) = (bx0 as f64 - 0.5, bx1 as f64 + 0.5, by0 as f64 - 0.5, by1 as f64 + 0.5);
+    let pts = [fwd(lx, ly), fwd(hx, ly), fwd(lx, hy), fwd(hx, hy)];
+    let m = reach.ceil() + 2.0;
+    let lo = |i: usize| pts.iter().map(|p| if i == 0 { p.0 } else { p.1 }).fold(f64::INFINITY, f64::min) - m;
+    let hi = |i: usize| pts.iter().map(|p| if i == 0 { p.0 } else { p.1 }).fold(f64::NEG_INFINITY, f64::max) + m;
+    let cl = |v: f64, max: usize| v.clamp(0.0, max as f64);
+    let (x0, x1) = (cl(lo(0).floor(), sheet.w), cl(hi(0).ceil(), sheet.w.saturating_sub(1)));
+    let (y0, y1) = (cl(lo(1).floor(), sheet.h).max(rows.0 as f64), cl(hi(1).ceil(), sheet.h).min(rows.1 as f64 - 1.0));
+    (x0 <= x1 && y0 <= y1).then_some((x0 as usize, y0 as usize, x1 as usize, y1 as usize))
+}
+
+/// Counts (sheet foreground in the band, warped-model foreground, overlap) and returns the IoU.
+fn band_iou(sheet: &Mask, model: &Mask, rows: (usize, usize), win: Option<(usize, usize, usize, usize)>, src: impl Fn(f64, f64) -> (f64, f64)) -> f64 {
+    let na = count_rows(sheet, rows.0, rows.1);
+    let (mut inter, mut nb) = (0, 0);
+    if let Some((x0, y0, x1, y1)) = win {
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let (mx, my) = src(x as f64, y as f64);
+                if model.get(nearest(mx), nearest(my)) {
+                    nb += 1;
+                    inter += (sheet.d[y * sheet.w + x] != 0) as usize;
+                }
+            }
+        }
+    }
+    iou_counts(inter, na, nb)
+}
+
 /// Similarity transform (rotation + uniform scale + translation) taking model eyes to sheet eyes;
-/// the model mask is pulled into sheet coordinates by inverse mapping, nearest sampling.
+/// the model mask is pulled into sheet coordinates by inverse mapping, nearest sampling (`np.round`).
 pub fn score_front(sheet: &Mask, model: &Mask, em: [[f64; 2]; 2], es: [[f64; 2]; 2], chin: f64) -> f64 {
     let (dm, ds) = ([em[1][0] - em[0][0], em[1][1] - em[0][1]], [es[1][0] - es[0][0], es[1][1] - es[0][1]]);
     let den = dm[0] * dm[0] + dm[1] * dm[1];
@@ -499,19 +658,12 @@ pub fn score_front(sheet: &Mask, model: &Mask, em: [[f64; 2]; 2], es: [[f64; 2];
     }
     let b = [es[0][0] - (ar * em[0][0] - ai * em[0][1]), es[0][1] - (ai * em[0][0] + ar * em[0][1])];
     let y1 = (((chin * 1.30) as usize).min(sheet.h)).max(30);
-    let (mut inter, mut na, mut nb) = (0, 0, 0);
-    for y in 30.min(y1)..y1 {
-        for x in 0..sheet.w {
-            let (wx, wy) = (x as f64 - b[0], y as f64 - b[1]);
-            let (mx, my) = ((wx * ar + wy * ai) / a2, (wy * ar - wx * ai) / a2);
-            let s = sheet.d[y * sheet.w + x] != 0;
-            let t = model.get(nearest(mx), nearest(my));
-            na += s as usize;
-            nb += t as usize;
-            inter += (s && t) as usize;
-        }
-    }
-    iou_counts(inter, na, nb)
+    let rows = (30.min(y1), y1);
+    let win = window(sheet, model, rows, |mx, my| (ar * mx - ai * my + b[0], ai * mx + ar * my + b[1]), a2.sqrt() * 0.5);
+    band_iou(sheet, model, rows, win, |x, y| {
+        let (wx, wy) = (x - b[0], y - b[1]);
+        ((wx * ar + wy * ai) / a2, (wy * ar - wx * ai) / a2)
+    })
 }
 
 pub fn score_side(sheet: &Mask, model: &Mask, me: [f64; 2], mc: [f64; 2], se: [f64; 2], sc: [f64; 2]) -> f64 {
@@ -523,19 +675,9 @@ pub fn score_side(sheet: &Mask, model: &Mask, me: [f64; 2], mc: [f64; 2], se: [f
     if k == 0.0 {
         return 0.0;
     }
-    let y1 = ((sc[1] * 1.28) as usize).min(sheet.h);
-    let (mut inter, mut na, mut nb) = (0, 0, 0);
-    for y in 0..y1 {
-        for x in 0..sheet.w {
-            let (mx, my) = (me[0] + (x as f64 - se[0]) / k, me[1] + (y as f64 - se[1]) / k);
-            let s = sheet.d[y * sheet.w + x] != 0;
-            let t = model.get(nearest(mx), nearest(my));
-            na += s as usize;
-            nb += t as usize;
-            inter += (s && t) as usize;
-        }
-    }
-    iou_counts(inter, na, nb)
+    let rows = (0, ((sc[1] * 1.28) as usize).min(sheet.h));
+    let win = window(sheet, model, rows, |mx, my| (se[0] + (mx - me[0]) * k, se[1] + (my - me[1]) * k), k.abs() * 0.5);
+    band_iou(sheet, model, rows, win, |x, y| (me[0] + (x - se[0]) / k, me[1] + (y - se[1]) / k))
 }
 
 /// Crop by frame (top, anchor), trim columns to the mask extent, resize (nearest) to height 420,
@@ -646,8 +788,9 @@ impl Ctx {
         let pos = self.hair.apply(c, self.cfg.pivot_y, self.cfg.pivot_z);
         let mut out = self.statics.clone();
         for (v, m) in out.iter_mut().enumerate() {
+            let pv: Vec<[i32; 2]> = pos.iter().map(|&p| trunc_vertex(project(&self.cfg, v, p))).collect();
             for t in &self.tris {
-                fill_tri(m, t.map(|i| project(&self.cfg, v, pos[i])));
+                fill_tri_i(m, [pv[t[0]], pv[t[1]], pv[t[2]]]);
             }
         }
         out
@@ -783,6 +926,169 @@ mod tests {
         let a = [[0.0, 1.5, -0.02], [0.0, 1.3, -0.02], [0.0, 1.35, -0.02]];
         let h = hair(a, [[0.; 3]; 3]);
         assert!(h.apply(&cand(0.0, false, 1.0, 2.0), 1.6, -0.06)[1][1] < 1.3);
+    }
+
+    /// Straightforward pixel-wise BFS versions (the original implementation), kept as references.
+    fn clean_reference(m: &Mask) -> Mask {
+        let (w, h) = (m.w, m.h);
+        let mut label = vec![0u32; w * h];
+        let (mut best, mut best_n, mut next) = (0u32, 0usize, 0u32);
+        let mut stack = vec![];
+        let nb = |i: usize| {
+            let (x, y) = (i % w, i / w);
+            [(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (y > 0).then(|| i - w), (y + 1 < h).then(|| i + w)]
+        };
+        for s in 0..w * h {
+            if m.d[s] == 0 || label[s] != 0 {
+                continue;
+            }
+            next += 1;
+            label[s] = next;
+            stack.push(s);
+            let mut n = 0;
+            while let Some(i) = stack.pop() {
+                n += 1;
+                for j in nb(i).into_iter().flatten() {
+                    if m.d[j] != 0 && label[j] == 0 {
+                        label[j] = next;
+                        stack.push(j);
+                    }
+                }
+            }
+            if n > best_n {
+                best_n = n;
+                best = next;
+            }
+        }
+        let big: Vec<u8> = label.iter().map(|&l| (best != 0 && l == best) as u8).collect();
+        let mut seen = vec![false; w * h];
+        for i in 0..w * h {
+            let (x, y) = (i % w, i / w);
+            if big[i] == 0 && (x == 0 || y == 0 || x == w - 1 || y == h - 1) && !seen[i] {
+                seen[i] = true;
+                stack.push(i);
+                while let Some(k) = stack.pop() {
+                    for j in nb(k).into_iter().flatten() {
+                        if big[j] == 0 && !seen[j] {
+                            seen[j] = true;
+                            stack.push(j);
+                        }
+                    }
+                }
+            }
+        }
+        Mask { w, h, d: (0..w * h).map(|i| (big[i] != 0 || !seen[i]) as u8).collect() }
+    }
+
+    #[test]
+    fn clean_matches_pixelwise_reference() {
+        let mut s = 99u64;
+        let mut rnd = move || {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (s >> 33) as u32
+        };
+        for case in 0..400 {
+            let (w, h) = [(1, 17), (17, 1), (2, 2), (37, 29), (64, 40), (100, 9)][case % 6];
+            let density = [8, 30, 50, 70, 92][case % 5]; // percent
+            let mut m = Mask::new(w, h);
+            for v in m.d.iter_mut() {
+                *v = (rnd() % 100 < density) as u8;
+            }
+            if case % 7 == 0 {
+                // add a solid frame/ring so holes and enclosed regions occur
+                for x in 0..w { m.d[(h / 3) * w + x] = 1; m.d[(h - 1 - h / 3) * w + x] = 1; }
+            }
+            let (a, b) = (clean(&m), clean_reference(&m));
+            assert_eq!(a.d, b.d, "case {case} ({w}x{h}, density {density}%)");
+        }
+    }
+
+    // ---- original full-scan scorers, kept as references for the windowed versions
+    /// Similarity transform (rotation + uniform scale + translation) taking model eyes to sheet eyes;
+    /// the model mask is pulled into sheet coordinates by inverse mapping, nearest sampling.
+    fn score_front_ref(sheet: &Mask, model: &Mask, em: [[f64; 2]; 2], es: [[f64; 2]; 2], chin: f64) -> f64 {
+        let (dm, ds) = ([em[1][0] - em[0][0], em[1][1] - em[0][1]], [es[1][0] - es[0][0], es[1][1] - es[0][1]]);
+        let den = dm[0] * dm[0] + dm[1] * dm[1];
+        if den == 0.0 {
+            return 0.0;
+        }
+        let (ar, ai) = ((ds[0] * dm[0] + ds[1] * dm[1]) / den, (ds[1] * dm[0] - ds[0] * dm[1]) / den);
+        let a2 = ar * ar + ai * ai;
+        if a2 == 0.0 {
+            return 0.0;
+        }
+        let b = [es[0][0] - (ar * em[0][0] - ai * em[0][1]), es[0][1] - (ai * em[0][0] + ar * em[0][1])];
+        let y1 = (((chin * 1.30) as usize).min(sheet.h)).max(30);
+        let (mut inter, mut na, mut nb) = (0, 0, 0);
+        for y in 30.min(y1)..y1 {
+            for x in 0..sheet.w {
+                let (wx, wy) = (x as f64 - b[0], y as f64 - b[1]);
+                let (mx, my) = ((wx * ar + wy * ai) / a2, (wy * ar - wx * ai) / a2);
+                let s = sheet.d[y * sheet.w + x] != 0;
+                let t = model.get(nearest(mx), nearest(my));
+                na += s as usize;
+                nb += t as usize;
+                inter += (s && t) as usize;
+            }
+        }
+        iou_counts(inter, na, nb)
+    }
+    
+    fn score_side_ref(sheet: &Mask, model: &Mask, me: [f64; 2], mc: [f64; 2], se: [f64; 2], sc: [f64; 2]) -> f64 {
+        let dm = mc[1] - me[1];
+        if dm == 0.0 {
+            return 0.0;
+        }
+        let k = (sc[1] - se[1]) / dm;
+        if k == 0.0 {
+            return 0.0;
+        }
+        let y1 = ((sc[1] * 1.28) as usize).min(sheet.h);
+        let (mut inter, mut na, mut nb) = (0, 0, 0);
+        for y in 0..y1 {
+            for x in 0..sheet.w {
+                let (mx, my) = (me[0] + (x as f64 - se[0]) / k, me[1] + (y as f64 - se[1]) / k);
+                let s = sheet.d[y * sheet.w + x] != 0;
+                let t = model.get(nearest(mx), nearest(my));
+                na += s as usize;
+                nb += t as usize;
+                inter += (s && t) as usize;
+            }
+        }
+        iou_counts(inter, na, nb)
+    }
+
+    #[test]
+    fn windowed_scoring_equals_full_scan() {
+        let mut s = 4242u64;
+        let mut rnd = move || {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((s >> 11) as f64) / ((1u64 << 53) as f64)
+        };
+        let blob = |rnd: &mut dyn FnMut() -> f64, w: usize, h: usize| {
+            let mut m = Mask::new(w, h);
+            for _ in 0..4 {
+                let (x0, y0) = ((rnd() * (w as f64 - 10.0)) as usize, (rnd() * (h as f64 - 10.0)) as usize);
+                let (x1, y1) = ((x0 + 5 + (rnd() * (w - x0 - 5) as f64) as usize).min(w - 1), (y0 + 5 + (rnd() * (h - y0 - 5) as f64) as usize).min(h - 1));
+                for y in y0..=y1 { for x in x0..=x1 { m.d[y * w + x] = (rnd() < 0.9) as u8; } }
+            }
+            m
+        };
+        for case in 0..300 {
+            let (sheet, model) = (blob(&mut rnd, 120 + case % 40, 90 + case % 30), blob(&mut rnd, 150, 110));
+            let sc = 0.4 + rnd() * 2.0;
+            let ang = (rnd() - 0.5) * 1.2;
+            let em = [[40.0 + rnd() * 20.0, 40.0 + rnd() * 10.0], [90.0 + rnd() * 20.0, 40.0 + rnd() * 10.0]];
+            let (dx, dy) = (em[1][0] - em[0][0], em[1][1] - em[0][1]);
+            let (c, sn) = (ang.cos() * sc, ang.sin() * sc);
+            let s0 = [rnd() * 60.0, rnd() * 40.0];
+            let es = [s0, [s0[0] + c * dx - sn * dy, s0[1] + sn * dx + c * dy]];
+            let chin = 20.0 + rnd() * 100.0;
+            assert_eq!(score_front(&sheet, &model, em, es, chin), score_front_ref(&sheet, &model, em, es, chin), "front case {case}");
+            let (me, mc) = ([em[0][0], em[0][1]], [em[0][0] + rnd() * 8.0, em[0][1] + 20.0 + rnd() * 30.0]);
+            let (se, sc2) = ([es[0][0], es[0][1]], [es[0][0] + rnd() * 8.0, es[0][1] + 10.0 + rnd() * 50.0]);
+            assert_eq!(score_side(&sheet, &model, me, mc, se, sc2), score_side_ref(&sheet, &model, me, mc, se, sc2), "side case {case}");
+        }
     }
 
     #[test]
