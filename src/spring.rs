@@ -252,12 +252,18 @@ impl MotionEntry {
     }
 }
 
+#[derive(Clone)]
 pub struct Job {
     pub dt: f64,
     pub steps: usize,
     pub record_every: usize,
     pub match_: String,
+    /// record the leaf child node of each chain too (three-vrm `joints` are the bones only)
     pub include_end: bool,
+    /// true: motion is a rotation of the normalized (world-aligned) humanoid rig: raw = P^-1 * delta * P * rest
+    pub motion_parent_frame: bool,
+    /// true: refresh every node's world matrix before the joints update (default: three-vrm's ancestors-only refresh)
+    pub full_world_first: bool,
     motion: Vec<MotionEntry>,
     pub overrides: Vec<Override>,
 }
@@ -294,7 +300,9 @@ impl Job {
             steps: v["steps"].as_u64().ok_or("job.steps")? as usize,
             record_every: v["record_every"].as_u64().unwrap_or(1).max(1) as usize,
             match_: v["match"].as_str().ok_or("job.match")?.to_string(),
-            include_end: v["include_end"].as_bool().unwrap_or(true),
+            include_end: v["include_end"].as_bool().unwrap_or(false),
+            motion_parent_frame: v["motion_frame"].as_str() == Some("parent"),
+            full_world_first: v["world_update"].as_str() == Some("full"),
             motion,
             overrides: parse_overrides(&v["overrides"])?,
         };
@@ -323,6 +331,7 @@ pub struct Sim<'a> {
     q: Vec<Quat>,
     joints: Vec<JointRt>,
     is_bone: Vec<bool>,
+    parent_rot: Vec<Quat>,
 }
 
 impl<'a> Sim<'a> {
@@ -349,8 +358,9 @@ impl<'a> Sim<'a> {
     /// Springs with `overrides` applied; sorted like VRMSpringBoneManager._sortJoints.
     pub fn new(m: &'a Model, overrides: &[Override]) -> R<Sim<'a>> {
         let n = m.names.len();
-        let mut sim = Sim { m, world: vec![ident(); n], q: m.q.clone(), joints: vec![], is_bone: vec![false; n] };
+        let mut sim = Sim { m, world: vec![ident(); n], q: m.q.clone(), joints: vec![], is_bone: vec![false; n], parent_rot: vec![[0.0, 0.0, 0.0, 1.0]; n] };
         sim.update_all();
+        for i in 0..n { if let Some(p) = m.parent[i] { sim.parent_rot[i] = decompose(&sim.world[p]).1; } }
         let mut raw: Vec<JointRt> = vec![];
         for sp in &m.springs {
             let ov: Vec<&Override> = overrides.iter().filter(|o| m.root_name(sp).contains(&o.match_)).collect();
@@ -474,20 +484,28 @@ impl<'a> Sim<'a> {
         w
     }
 
-    fn step(&mut self, delta: f64, springs: bool) {
-        self.update_ancestors();
+    fn step(&mut self, delta: f64, springs: bool, full: bool) {
+        if full { self.update_all(); } else { self.update_ancestors(); }
         if springs {
             for k in 0..self.joints.len() { self.update_joint(k, delta); }
         }
     }
 
     fn apply_motion(&mut self, job: &Job, t: f64) {
-        let mut touched: Vec<usize> = vec![];
+        let mut done: Vec<usize> = vec![];
         for e in &job.motion {
-            if !touched.contains(&e.node) { touched.push(e.node); self.q[e.node] = self.m.q[e.node]; }
-        }
-        for e in &job.motion {
-            self.q[e.node] = qmul(self.q[e.node], axis_rot(e.axis, e.at(t)));
+            if done.contains(&e.node) { continue; }
+            done.push(e.node);
+            let mut d = [0.0, 0.0, 0.0, 1.0];
+            for x in job.motion.iter().filter(|x| x.node == e.node) { d = qmul(d, axis_rot(x.axis, x.at(t))); }
+            let rest = self.m.q[e.node];
+            self.q[e.node] = if job.motion_parent_frame {
+                let p = self.parent_rot[e.node];
+                let pc = [-p[0], -p[1], -p[2], p[3]];
+                qmul(qmul(qmul(pc, d), p), rest)
+            } else {
+                qmul(rest, d)
+            };
         }
     }
 
@@ -519,15 +537,16 @@ pub struct Trace {
 pub fn simulate(m: &Model, job: &Job, overrides: &[Override]) -> R<Trace> {
         let sel = select(m, &job.match_)?;
     let mut sim = Sim::new(m, overrides)?;
-    let joint_nodes: Vec<usize> = sel.chains.iter().flat_map(|c| {
+    let per_chain: Vec<Vec<usize>> = sel.chains.iter().map(|c| {
         let n = c.1.len();
-        c.1[..if job.include_end { n } else { n - 1 }].iter().copied().collect::<Vec<_>>()
+        c.1[..if job.include_end || n < 2 { n } else { n - 1 }].to_vec()
     }).collect();
-    let ends: Vec<usize> = sel.chains.iter().map(|c| *c.1.last().unwrap()).collect();
+    let joint_nodes: Vec<usize> = per_chain.iter().flatten().copied().collect();
+    let ends: Vec<usize> = per_chain.iter().map(|c| *c.last().unwrap()).collect();
     let mut tr = Trace { frames: vec![], positions: vec![], joint_nodes: joint_nodes.clone(), rep: vec![] };
     for k in 0..=job.steps {
         sim.apply_motion(job, k as f64 * job.dt);
-        sim.step(job.dt, true);
+        sim.step(job.dt, true, job.full_world_first);
         let rec = k % job.record_every == 0;
         let w = sim.full_world();
         let mut a = [0.0; 3];
@@ -549,7 +568,7 @@ fn rigid_final(m: &Model, job: &Job) -> R<V3> {
     sim.apply_motion(job, job.steps as f64 * job.dt);
     let w = sim.full_world();
     let mut a = [0.0; 3];
-    for c in &sel.chains { a = add(a, pos(&w[*c.1.last().unwrap()])); }
+    for c in &sel.chains { let n = c.1.len(); a = add(a, pos(&w[c.1[if job.include_end || n < 2 { n - 1 } else { n - 2 }]])); }
     Ok(scl(a, 1.0 / sel.chains.len() as f64))
 }
 
@@ -810,3 +829,63 @@ fn nelder_mead(f: &(dyn Fn(&[f64]) -> (f64, [f64; 4]) + Sync), x0: &[f64], lo: &
     (sx[0].0, sx[0].1.clone(), evals)
 }
 
+
+// ---------- diagnostics ----------
+const AXIS: [&str; 3] = ["x", "y", "z"];
+/// Compare against a reference trace under several convention variants; per-joint / per-frame error report.
+pub fn run_diff(m: &Model, job: &Job, rf: &Value) -> R<Value> {
+    let rframes = rf["frames"].as_array().ok_or("reference has no frames")?;
+    let mut out = vec![];
+    for (pf, wf) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut j = job.clone();
+        j.motion_parent_frame = pf;
+        j.full_world_first = wf;
+        let tr = simulate(m, &j, &job.overrides)?;
+        let names: Vec<&str> = tr.joint_nodes.iter().map(|&i| m.names[i].as_str()).collect();
+        let ref_names: Vec<&str> = rf["joints"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+        let mut v = json!({"motion_frame": if pf { "parent" } else { "local" }, "world_update": if wf { "full" } else { "ancestors" }, "frames": [tr.positions.len(), rframes.len()]});
+        if tr.positions.len() != rframes.len() || (!ref_names.is_empty() && ref_names != names) {
+            v["error"] = json!("frame count or joint names differ");
+            out.push(v);
+            continue;
+        }
+        let mut per_joint = vec![0.0f64; names.len()];
+        let mut per_frame = vec![0.0f64; rframes.len()];
+        for (f, (a, b)) in tr.positions.iter().zip(rframes).enumerate() {
+            for (jn, (p, q)) in a.iter().zip(b.as_array().unwrap()).enumerate() {
+                let q = f3(Some(q), [0.0; 3])?;
+                let d = len(sub(*p, q)) * 1000.0;
+                per_joint[jn] = per_joint[jn].max(d);
+                per_frame[f] = per_frame[f].max(d);
+            }
+        }
+        let worst = per_joint.iter().cloned().fold(0.0, f64::max);
+        let wj = per_joint.iter().position(|x| *x == worst).unwrap_or(0);
+        v["max_mm"] = json!(worst);
+        v["worst_joint"] = json!(names[wj]);
+        v["per_frame_max_mm"] = json!(per_frame.iter().map(|x| (x * 1000.0).round() / 1000.0).collect::<Vec<_>>());
+        v["per_joint_max_mm"] = json!(names.iter().zip(&per_joint).map(|(n, d)| json!({"joint": n, "mm": (d * 1000.0).round() / 1000.0})).collect::<Vec<_>>());
+        out.push(v);
+    }
+    Ok(json!({"variants": out}))
+}
+
+/// Structure facts that affect the simulation (center, rest rotations of the motion bones, scales, colliders).
+pub fn run_inspect(m: &Model, job: &Job) -> R<Value> {
+    let sim = Sim::new(m, &[])?;
+    let q = |q: Quat| json!([q[0], q[1], q[2], q[3]]);
+    let non_unit: Vec<Value> = (0..m.names.len()).filter(|&i| m.s[i].iter().any(|v| (v - 1.0).abs() > 1e-9)).map(|i| json!({"node": i, "name": m.names[i], "scale": m.s[i]})).collect();
+    let motion: Vec<Value> = job.motion.iter().map(|e| json!({"node": e.node, "name": m.names[e.node], "axis": AXIS[e.axis], "rest_local_q": q(m.q[e.node]), "parent_world_q": q(sim.parent_rot[e.node]), "world_pos": pos(&sim.world[e.node])})).collect();
+    let mut centers: Vec<usize> = m.springs.iter().map(|s| s.center).collect();
+    centers.sort(); centers.dedup();
+    let centers: Vec<Value> = centers.iter().map(|&c| json!({"node": c, "name": m.names[c], "parent": m.parent[c], "world": sim.world[c], "descendant_of_motion_bone": job.motion.iter().any(|e| { let mut h = Some(c); while let Some(x) = h { if x == e.node { return true; } h = m.parent[x]; } false })})).collect();
+    let settings = |f: &dyn Fn(&Settings) -> f64| { let v: Vec<f64> = m.springs.iter().flat_map(|s| s.joints.iter().map(|j| f(&j.1))).collect(); json!([v.iter().cloned().fold(f64::INFINITY, f64::min), v.iter().cloned().fold(f64::NEG_INFINITY, f64::max)]) };
+    Ok(json!({
+        "nodes": m.names.len(), "springs": m.springs.len(), "colliders": m.colliders.len(), "collider_groups": m.groups.len(),
+        "springs_with_colliders": m.springs.iter().filter(|s| !s.groups.is_empty()).count(),
+        "centers": centers, "motion": motion, "non_unit_scale_nodes": non_unit,
+        "joint_count": sim.joints.len(),
+        "ranges": {"stiffness": settings(&|s| s.stiffness), "drag": settings(&|s| s.drag), "gravity_power": settings(&|s| s.gravity_power), "hit_radius": settings(&|s| s.hit_radius)},
+        "colliders_on_spring_bone_nodes": m.colliders.iter().filter(|c| sim.is_bone[c.node]).count(),
+    }))
+}

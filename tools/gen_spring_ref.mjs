@@ -41,7 +41,7 @@ const hum = Object.fromEntries(Object.entries(model.extensions.VRMC_vrm?.humanoi
 const motion = job.motion.map((e) => ({ idx: model.nodes.findIndex((n) => n.name === e.bone) >= 0 ? model.nodes.findIndex((n) => n.name === e.bone) : hum[e.bone], axis: e.axis, keys: e.keys }));
 const at = (keys, t) => { if (t <= keys[0][0]) return keys[0][1]; for (let i = 0; i + 1 < keys.length; i++) if (t <= keys[i + 1][0]) { const u = (t - keys[i][0]) / (keys[i + 1][0] - keys[i][0]); return keys[i][1] + (keys[i + 1][1] - keys[i][1]) * u; } return keys.at(-1)[1]; };
 const rest = model.nodes.map((n) => new THREE.Quaternion().fromArray(n.rotation ?? [0, 0, 0, 1]));
-const recIdx = ext.springs.filter((s) => model.nodes[s.joints[0].node].name.includes(job.match)).flatMap((s) => s.joints.map((j) => j.node));
+const recIdx = ext.springs.filter((s) => model.nodes[s.joints[0].node].name.includes(job.match)).flatMap((s) => s.joints.slice(0, job.include_end ? undefined : -1).map((j) => j.node));
 const frames = [];
 // Same loop as the real harness: motion(t=k*dt) -> update(dt) -> (every N) scene.updateMatrixWorld(true) + record.
 for (let k = 0; k <= job.steps; k++) {
