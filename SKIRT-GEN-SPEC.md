@@ -89,7 +89,7 @@ triangles of the skin prim (the prim whose material name contains `skin_material
    pos = (sin(theta) * r, y + wave, 0.008 + cos(theta) * r).
    wave = sum(amplitude_k * sin(frequency_k * theta)) * fade,
    fade = clip((wave_fade_top - y) / 0.075, 0, 1) (enters over the 75 mm on the hem side).
-5. UV = (i/segments, (y-hem)/(top-hem)). Normals are the vertex average of the face normals (the sign
+5. UV = (i/segments, (y-hem)/(top-hem)). Normals are the vertex sum of the **un-normalized face cross products (area-weighted)**, then normalized (the sign
    assumes the outward direction is restored by the winding flip on the attachment side; same direction as
    the current implementation).
 6. (Belt constants: BELT_Y0 = 0.918, BELT_Y1 = 0.962, Raimu-scale absolute heights. The belt's loops are measured

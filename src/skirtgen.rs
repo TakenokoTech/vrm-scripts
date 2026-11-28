@@ -229,17 +229,15 @@ pub fn loft_from_loops(loops: &[(Vec<f64>, Vec<f64>)], ys: &[f64], cfg: &Config,
         let p = t.map(|i| m.pos[i as usize].map(|v| v as f64));
         let (e1, e2) = ([0, 1, 2].map(|a| p[1][a] - p[0][a]), [0, 1, 2].map(|a| p[2][a] - p[0][a]));
         let nn = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
-        let l = (nn[0] * nn[0] + nn[1] * nn[1] + nn[2] * nn[2]).sqrt();
-        if l > 0.0 {
-            for &i in t {
-                for a in 0..3 {
-                    acc[i as usize][a] += nn[a] / l;
-                }
+        // area-weighted: the un-normalized cross products are accumulated (reference behaviour)
+        for &i in t {
+            for a in 0..3 {
+                acc[i as usize][a] += nn[a];
             }
         }
     }
     m.nrm = acc.iter().map(|v| {
-        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-12);
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-9);
         [(v[0] / l) as f32, (v[1] / l) as f32, (v[2] / l) as f32]
     }).collect();
     Ok(m)

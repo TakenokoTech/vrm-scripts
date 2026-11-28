@@ -255,3 +255,20 @@ fn seam_angle_bins() {
     assert_eq!(angle_bin(1.0, 0.0, 128), 32); // +x is pi/2
     assert_eq!(angle_bin(0.0, -1.0, 128), 64);
 }
+
+#[test]
+fn skirt_normals_are_area_weighted() {
+    // recompute: sum of un-normalized face cross products per vertex, then normalize
+    let m = gen(&body(0.10), &config(json!({})));
+    let mut acc = vec![[0f64; 3]; m.pos.len()];
+    for t in &m.idx {
+        let p = t.map(|i| m.pos[i as usize].map(|v| v as f64));
+        let (e1, e2) = ([0, 1, 2].map(|a| p[1][a] - p[0][a]), [0, 1, 2].map(|a| p[2][a] - p[0][a]));
+        let f = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+        for &i in t { for a in 0..3 { acc[i as usize][a] += f[a]; } }
+    }
+    for (i, v) in acc.iter().enumerate() {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        for a in 0..3 { assert!((m.nrm[i][a] as f64 - v[a] / l).abs() < 1e-6, "vertex {i}"); }
+    }
+}
