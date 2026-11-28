@@ -15,6 +15,10 @@ path = "src/main.rs"
 name = "vrm-render"
 path = "src/render_main.rs"
 
+[[bin]]
+name = "vrm-meshfit"
+path = "src/meshfit_main.rs"
+
 [dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 rayon = "1"

@@ -36,7 +36,7 @@ fn build(prims: &[P]) -> Glb { build_ex(prims, false) }
 fn build_ex(prims: &[P], reverse_nodes: bool) -> Glb {
     let mut bin: Vec<u8> = vec![];
     let (mut views, mut accs) = (vec![], vec![]);
-    let mut add = |bin: &mut Vec<u8>, views: &mut Vec<serde_json::Value>, accs: &mut Vec<serde_json::Value>, data: Vec<u8>, ct: u32, count: usize, ty: &str| -> usize {
+    let add = |bin: &mut Vec<u8>, views: &mut Vec<serde_json::Value>, accs: &mut Vec<serde_json::Value>, data: Vec<u8>, ct: u32, count: usize, ty: &str| -> usize {
         while bin.len() % 4 != 0 { bin.push(0); }
         views.push(json!({"buffer":0,"byteOffset":bin.len(),"byteLength":data.len()}));
         bin.extend(data);
