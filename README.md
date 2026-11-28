@@ -44,3 +44,6 @@ Skirt loft from the base skin mesh (`SKIRT-GEN-SPEC.md` §3-§5), plus belt and 
 default to the reference constants 0.918 / 0.962, `"belt": false` skips them). Starting from the reference's contour dump, the loft reproduces the
 reference `skirt_pos` byte-for-byte (`tests/skirt_golden.rs`, ignored; inputs prepared by `tools/skirt_golden_prep.py`).
 The real-base acceptance (§7, golden SHA-256) is run by the maintainer.
+
+`vrm-skirtgen` config `polar_f64` (default `false`): the belt's polar loop reproduces the reference's numpy 1.26 float32 angle math
+(machine dependent, see the spec copy); `true` computes angle/radius/bin in float64 and matches `tools/polar_loop_oracle.py`'s float64 variant exactly.

@@ -96,7 +96,12 @@ triangles of the skin prim (the prim whose material name contains `skin_material
    on the generated skirt with `_polar_loop`: the crossings of the skirt triangle edges with the 5 planes
    y-4mm..y+4mm (2 mm steps) are pooled, crossings with radius >= 0.165 are dropped, empty angle bins are
    interpolated along the circumference, and the circular kernel [1,2,3,2,1]/9 is applied; it returns
-   (angles, radii).) Port the current generation formulas for the belt and buckle as they are (belt4_geometry /
+   (angles, radii). Precision note: with numpy 1.26 the plane crossings are float32 and the angle, radius and
+   bin computations stay float32; `arctan2` on float32 arrays uses a SIMD (SVML) implementation whose last bits
+   differ from libm (about 40% of points, up to 2 ulp), so crossings that lie on a bin boundary (all
+   vertical-edge crossings lie on column angles) fall into either neighbouring bin depending on the CPU's
+   implementation. The belt loop therefore cannot be reproduced bit-exactly outside the same numpy/CPU path
+   (about 0.3-0.8 mm in the loop radius). Computing angle/radius/bin in float64 removes the dependence.) Port the current generation formulas for the belt and buckle as they are (belt4_geometry /
    buckle4_geometry in `tools/raimu_finish3_paint.py`; parts that follow the skirt surface; the belt must be
    rebuilt from the new skirt's contour).
 

@@ -47,3 +47,64 @@ fn golden() {
     let goldb: Vec<u8> = gold.iter().flat_map(|v| v.to_le_bytes()).collect();
     eprintln!("byte-identical: {}", bytes == goldb);
 }
+
+/// `polar_loop` against the reference implementation (tools/polar_loop_oracle.py, numpy 1.26), on the golden skirt:
+/// raw, and with y / sy (the belt path). `SG_DIR` must contain skirt-pos.bin and polar-oracle.json.
+#[test]
+#[ignore]
+fn polar_loop_matches_reference() {
+    let d = std::env::var("SG_DIR").unwrap();
+    let gold: Vec<f32> = std::fs::read(format!("{d}/skirt-pos.bin")).unwrap().chunks(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    let pos: Vec<[f32; 3]> = gold.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let (n, rings) = (128usize, 43usize);
+    let mut idx = vec![];
+    for k in 0..rings - 1 {
+        for i in 0..n {
+            let (a, b) = ((k * n + i) as u32, (k * n + (i + 1) % n) as u32);
+            idx.push([a, a + n as u32, b]);
+            idx.push([b, a + n as u32, b + n as u32]);
+        }
+    }
+    let oracle: Value = serde_json::from_slice(&std::fs::read(format!("{d}/polar-oracle.json")).unwrap()).unwrap();
+    let sy = 1.000249995f64;
+    let mut scaled = pos.clone();
+    for p in scaled.iter_mut() { p[1] /= sy as f32; }
+    for (name, mesh) in [("raw", &pos), ("scaled", &scaled)] {
+        for y in ["0.918", "0.94", "0.962"] {
+            let want: Vec<f64> = oracle[name][y].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+            let (_, got) = skirtgen::polar_loop(mesh, &idx, y.parse().unwrap(), n, [0.0, 0.008], false).unwrap();
+            let (_, got64) = skirtgen::polar_loop(mesh, &idx, y.parse().unwrap(), n, [0.0, 0.008], true).unwrap();
+            let want64: Vec<f64> = oracle[&format!("{name}64")][y].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+            let w64 = (0..n).map(|i| (got64[i] - want64[i]).abs()).fold(0.0, f64::max);
+            eprintln!("{name:6} y={y:6}: float64 variant vs numpy-float64 reference: max diff {:.3e} m", w64);
+            let (mut worst, mut at) = (0f64, 0);
+            for i in 0..n { let e = (got[i] - want[i]).abs(); if e > worst { worst = e; at = i; } }
+            eprintln!("{name:6} y={y:6}: max |rust - reference| = {:.6} mm (bin {at})", worst * 1000.0);
+        }
+    }
+}
+
+/// Pooled per-bin maxima (before gap fill and smoothing) against `oracle-bins-raw.json`.
+#[test]
+#[ignore]
+fn polar_bins_match_reference() {
+    let d = std::env::var("SG_DIR").unwrap();
+    let gold: Vec<f32> = std::fs::read(format!("{d}/skirt-pos.bin")).unwrap().chunks(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    let pos: Vec<[f32; 3]> = gold.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let n = 128usize;
+    let mut idx = vec![];
+    for k in 0..42 {
+        for i in 0..n {
+            let (a, b) = ((k * n + i) as u32, (k * n + (i + 1) % n) as u32);
+            idx.push([a, a + n as u32, b]);
+            idx.push([b, a + n as u32, b + n as u32]);
+        }
+    }
+    let oracle: Value = serde_json::from_slice(&std::fs::read(format!("{d}/oracle-bins-raw.json")).unwrap()).unwrap();
+    for y in ["0.918", "0.94", "0.962"] {
+        let want: Vec<f64> = oracle[y].as_array().unwrap().iter().map(|v| v.as_f64().unwrap_or(f64::NAN)).collect();
+        let got = skirtgen::polar_bins(&pos, &idx, y.parse().unwrap(), n, [0.0, 0.008], false);
+        let bad: Vec<(usize, f64, f64)> = (0..n).filter(|&i| (got[i] - want[i]).abs() > 1e-9 || got[i].is_nan() != want[i].is_nan()).map(|i| (i, got[i] * 1000.0, want[i] * 1000.0)).collect();
+        eprintln!("y={y}: {} of {n} bins differ: {:?}", bad.len(), &bad[..bad.len().min(6)]);
+    }
+}

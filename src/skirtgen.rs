@@ -24,6 +24,9 @@ pub struct Config {
     /// Belt bottom/top heights (reference constants `BELT_Y0`/`BELT_Y1`, Raimu-scale absolute values).
     /// `None` (config `"belt": false`) skips the belt and buckle.
     pub belt_y: Option<[f64; 2]>,
+    /// Belt polar loop: `false` (default) reproduces the reference's float32 angle math (numpy 1.26, SIMD
+    /// `arctan2`), `true` computes angles/radii/bins in float64 (deterministic, machine independent).
+    pub polar_f64: bool,
 }
 
 fn num(v: &Value, k: &str) -> R<f64> {
@@ -51,6 +54,7 @@ impl Config {
             wave: v.get("wave").map_or(Ok(vec![]), |w| pairs(w, "wave"))?,
             wave_fade_top: opt("wave_fade_top", 0.0)?,
             hips_ref: num(&v["hips_ref"], "hips_ref")?,
+            polar_f64: v.get("polar_f64").and_then(|b| b.as_bool()).unwrap_or(false),
             belt_y: if v.get("belt").and_then(|b| b.as_bool()) == Some(false) {
                 None
             } else {
@@ -324,33 +328,51 @@ pub fn mesh_entries(prefix: &str, m: &Mesh) -> Vec<(String, Vec<u8>)> {
 /// Skirt texture, 1024x1024: base (38,36,46), blurred +-7% noise, sinusoidal folds (stronger toward the hem),
 /// a waist seam band on the top 14 rows, a hem line on the bottom 10 rows and short ticks every 128 px under
 /// the seam. Follows the reference's described layout; pixel-exactness is not required (spec §6).
-/// Polar loop of the skirt mesh at height `y`: exact port of the reference `_slice_points` + `_polar_loop`.
-/// Precision follows the reference: plane crossings are computed in float32 (the mesh is float32), angles,
-/// radii and bins in float64. The crossings of the 5 planes y-4mm..y+4mm (2 mm steps) are pooled; per angle bin
-/// (`(theta / 2pi * n) as int % n`) the maximum radius below 0.165 is kept; empty bins are interpolated along the
-/// circumference; the circular kernel [1,2,3,2,1]/9 is applied. Returns (angles, radii).
-pub fn polar_loop(pos: &[[f32; 3]], idx: &[[u32; 3]], y: f64, n: usize, centre: [f64; 2]) -> R<(Vec<f64>, Vec<f64>)> {
+/// Polar loop of the skirt mesh at height `y`: exact port of the reference `_slice_points` + `_polar_loop`,
+/// including numpy 1.26 precision: the plane test and `s` are float64 (python float minus a float32 scalar),
+/// `s` is rounded to float32 for `a + s*(b-a)`, and the crossing, angle, radius and bin computations all stay
+/// float32 (a float32 array combined with a float64 scalar keeps float32). The crossings of the 5 planes
+/// y-4mm..y+4mm are pooled; per angle bin (`(theta / 2pi * n) as int % n`) the maximum radius below 0.165 is kept;
+/// empty bins are interpolated along the circumference; the circular kernel [1,2,3,2,1]/9 is applied.
+/// Returns (angles, radii).
+pub fn polar_bins(pos: &[[f32; 3]], idx: &[[u32; 3]], y: f64, n: usize, centre: [f64; 2], f64_angles: bool) -> Vec<f64> {
+    const TAU32: f32 = std::f32::consts::TAU;
+    let (c0, c1) = (centre[0] as f32, centre[1] as f32);
     let mut r = vec![f64::NAN; n];
     for dy in [-0.004, -0.002, 0.0, 0.002, 0.004] {
-        let yy = (y + dy) as f32; // python float -> float32 when combined with float32 data
+        let yy = y + dy;
         for t in idx {
             let p = t.map(|i| pos[i as usize]);
             for k in 0..3 {
                 let (a, b) = (p[k], p[(k + 1) % 3]);
-                if (a[1] - yy) * (b[1] - yy) < 0.0 {
-                    let s = (yy - a[1]) / (b[1] - a[1]);
+                if (a[1] as f64 - yy) * (b[1] as f64 - yy) < 0.0 {
+                    let s = ((yy - a[1] as f64) / (b[1] - a[1]) as f64) as f32;
                     let pt = [0, 1, 2].map(|c| a[c] + s * (b[c] - a[c]));
-                    let (dx, dz) = (pt[0] as f64 - centre[0], pt[2] as f64 - centre[1]);
-                    let th = dx.atan2(dz).rem_euclid(2.0 * PI);
-                    let rr = dx.hypot(dz);
-                    let bin = ((th / (2.0 * PI) * n as f64) as usize) % n;
-                    if rr < 0.165 && !(r[bin] >= rr) {
-                        r[bin] = rr; // NaN or smaller: keep the maximum
+                    let (bin, rr64, ok) = if f64_angles {
+                        // deterministic variant: angle, radius and bin in float64 from the float32 crossing
+                        let (dx, dz) = (pt[0] as f64 - centre[0], pt[2] as f64 - centre[1]);
+                        let th = dx.atan2(dz).rem_euclid(2.0 * PI);
+                        let rr = dx.hypot(dz);
+                        (((th / (2.0 * PI) * n as f64) as usize) % n, rr, rr < 0.165)
+                    } else {
+                        let (dx, dz) = (pt[0] - c0, pt[2] - c1);
+                        let th = dx.atan2(dz).rem_euclid(TAU32);
+                        let rr = dx.hypot(dz);
+                        (((th / TAU32 * n as f32) as usize) % n, rr as f64, rr < 0.165f32)
+                    };
+                    if ok && !(r[bin] >= rr64) {
+                        r[bin] = rr64; // NaN or smaller: keep the maximum
                     }
                 }
             }
         }
     }
+    r
+}
+
+/// See `polar_bins`; then gap interpolation and the [1,2,3,2,1]/9 smoothing.
+pub fn polar_loop(pos: &[[f32; 3]], idx: &[[u32; 3]], y: f64, n: usize, centre: [f64; 2], f64_angles: bool) -> R<(Vec<f64>, Vec<f64>)> {
+    let mut r = polar_bins(pos, idx, y, n, centre, f64_angles);
     let valid: Vec<bool> = r.iter().map(|v| !v.is_nan()).collect();
     if valid.iter().filter(|&&v| v).count() <= n / 2 {
         return Err("polar loop: too few covered bins".into());
@@ -668,7 +690,7 @@ pub fn run(base: &Glb, cfg: &Config, out_dir: &std::path::Path) -> R<Output> {
         for p in unit.pos.iter_mut() {
             p[1] /= sy as f32; // float32 array / python float stays float32
         }
-        let loop_at = |y: f64| polar_loop(&unit.pos, &unit.idx, y, cfg.segments, [cfg.centre[0], cfg.centre[1]]);
+        let loop_at = |y: f64| polar_loop(&unit.pos, &unit.idx, y, cfg.segments, [cfg.centre[0], cfg.centre[1]], cfg.polar_f64);
         let (mut belt, front_outer) = belt_geometry(&loop_at, by, cfg.centre[1], cfg.segments)?;
         let mut buckle = buckle_geometry(front_outer);
         for m in [&mut belt, &mut buckle] {
