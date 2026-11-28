@@ -324,51 +324,51 @@ pub fn mesh_entries(prefix: &str, m: &Mesh) -> Vec<(String, Vec<u8>)> {
 /// Skirt texture, 1024x1024: base (38,36,46), blurred +-7% noise, sinusoidal folds (stronger toward the hem),
 /// a waist seam band on the top 14 rows, a hem line on the bottom 10 rows and short ticks every 128 px under
 /// the seam. Follows the reference's described layout; pixel-exactness is not required (spec §6).
-/// Polar loop of the skirt mesh at height `y` (port of the reference `_polar_loop`): the plane crossings of
-/// the triangle edges at y-4mm .. y+4mm in 2 mm steps (5 planes) are pooled; crossings with radius >= 0.165
-/// are dropped; per angle bin (n bins, floor) the maximum radius is kept, empty bins are interpolated along the
-/// circumference, and the result is smoothed with the circular kernel [1,2,3,2,1]/9.
-/// Returns (angles 2*pi*i/n, radii).
+/// Polar loop of the skirt mesh at height `y`: exact port of the reference `_slice_points` + `_polar_loop`.
+/// Precision follows the reference: plane crossings are computed in float32 (the mesh is float32), angles,
+/// radii and bins in float64. The crossings of the 5 planes y-4mm..y+4mm (2 mm steps) are pooled; per angle bin
+/// (`(theta / 2pi * n) as int % n`) the maximum radius below 0.165 is kept; empty bins are interpolated along the
+/// circumference; the circular kernel [1,2,3,2,1]/9 is applied. Returns (angles, radii).
 pub fn polar_loop(pos: &[[f32; 3]], idx: &[[u32; 3]], y: f64, n: usize, centre: [f64; 2]) -> R<(Vec<f64>, Vec<f64>)> {
-    let mut best = vec![f64::NEG_INFINITY; n];
-    for k in 0..5 {
-        let yp = y - 0.004 + 0.002 * k as f64;
+    let mut r = vec![f64::NAN; n];
+    for dy in [-0.004, -0.002, 0.0, 0.002, 0.004] {
+        let yy = (y + dy) as f32; // python float -> float32 when combined with float32 data
         for t in idx {
-            let p = t.map(|i| pos[i as usize].map(|v| v as f64));
-            for (a, b) in [(0, 1), (1, 2), (2, 0)] {
-                let (ya, yb) = (p[a][1], p[b][1]);
-                if (ya - yp) * (yb - yp) >= 0.0 {
-                    continue; // does not cross the plane
+            let p = t.map(|i| pos[i as usize]);
+            for k in 0..3 {
+                let (a, b) = (p[k], p[(k + 1) % 3]);
+                if (a[1] - yy) * (b[1] - yy) < 0.0 {
+                    let s = (yy - a[1]) / (b[1] - a[1]);
+                    let pt = [0, 1, 2].map(|c| a[c] + s * (b[c] - a[c]));
+                    let (dx, dz) = (pt[0] as f64 - centre[0], pt[2] as f64 - centre[1]);
+                    let th = dx.atan2(dz).rem_euclid(2.0 * PI);
+                    let rr = dx.hypot(dz);
+                    let bin = ((th / (2.0 * PI) * n as f64) as usize) % n;
+                    if rr < 0.165 && !(r[bin] >= rr) {
+                        r[bin] = rr; // NaN or smaller: keep the maximum
+                    }
                 }
-                let f = (yp - ya) / (yb - ya);
-                let (x, z) = (p[a][0] + (p[b][0] - p[a][0]) * f - centre[0], p[a][2] + (p[b][2] - p[a][2]) * f - centre[1]);
-                let r = x.hypot(z);
-                if r >= 0.165 {
-                    continue;
-                }
-                let th = x.atan2(z).rem_euclid(2.0 * PI);
-                let bin = ((th / (2.0 * PI) * n as f64) as usize).min(n - 1);
-                best[bin] = best[bin].max(r);
             }
         }
     }
-    let valid: Vec<bool> = best.iter().map(|r| r.is_finite()).collect();
-    if !valid.iter().any(|&v| v) {
-        return Err(format!("skirt has no surface near y={y}"));
+    let valid: Vec<bool> = r.iter().map(|v| !v.is_nan()).collect();
+    if valid.iter().filter(|&&v| v).count() <= n / 2 {
+        return Err("polar loop: too few covered bins".into());
     }
-    let mut r = best.clone();
+    let known = r.clone();
     for i in 0..n {
         if valid[i] {
             continue;
         }
         let prev = (1..n).find(|d| valid[(i + n - d) % n]).unwrap();
         let next = (1..n).find(|d| valid[(i + d) % n]).unwrap();
-        let (a, b) = (best[(i + n - prev) % n], best[(i + next) % n]);
+        let (a, b) = (known[(i + n - prev) % n], known[(i + next) % n]);
         r[i] = a + (b - a) * prev as f64 / (prev + next) as f64;
     }
-    const K: [f64; 5] = [1.0, 2.0, 3.0, 2.0, 1.0];
-    let sm = (0..n).map(|i| (0..5).map(|j| K[j] * r[(i + n + j - 2) % n]).sum::<f64>() / 9.0).collect();
-    Ok(((0..n).map(|i| 2.0 * PI * i as f64 / n as f64).collect(), sm))
+    let k = [1.0 / 9.0, 2.0 / 9.0, 3.0 / 9.0, 2.0 / 9.0, 1.0 / 9.0];
+    let sm = (0..n).map(|i| (0..5).map(|j| k[j] * r[(i + n + j - 2) % n]).sum::<f64>()).collect();
+    let step = 2.0 * PI / n as f64;
+    Ok(((0..n).map(|i| i as f64 * step).collect(), sm))
 }
 
 /// Belt swept along the skirt's waist loops (port of `belt4_geometry`). `loop_at(y)` -> (thetas, radii).
@@ -666,14 +666,14 @@ pub fn run(base: &Glb, cfg: &Config, out_dir: &std::path::Path) -> R<Output> {
         let sy = hips_y / cfg.hips_ref;
         let mut unit = mesh.clone();
         for p in unit.pos.iter_mut() {
-            p[1] = (p[1] as f64 / sy) as f32;
+            p[1] /= sy as f32; // float32 array / python float stays float32
         }
         let loop_at = |y: f64| polar_loop(&unit.pos, &unit.idx, y, cfg.segments, [cfg.centre[0], cfg.centre[1]]);
         let (mut belt, front_outer) = belt_geometry(&loop_at, by, cfg.centre[1], cfg.segments)?;
         let mut buckle = buckle_geometry(front_outer);
         for m in [&mut belt, &mut buckle] {
             for p in m.pos.iter_mut() {
-                p[1] = (p[1] as f64 * sy) as f32;
+                p[1] *= sy as f32;
             }
         }
         belt_out = Some(belt.clone());

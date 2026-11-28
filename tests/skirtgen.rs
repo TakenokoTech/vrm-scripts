@@ -272,3 +272,26 @@ fn skirt_normals_are_area_weighted() {
         for a in 0..3 { assert!((m.nrm[i][a] as f64 - v[a] / l).abs() < 1e-6, "vertex {i}"); }
     }
 }
+
+#[test]
+fn polar_loop_radius_gap_fill_and_errors() {
+    use skirtgen::polar_loop;
+    let m = gen(&body(0.10), &config(json!({"wave": [], "belt": false})));
+    let r_at = |y: f64| { // ring radius interpolated at y
+        let k = ((y - 0.518) / 0.012) as usize;
+        let ((r0, y0), (r1, y1)) = ((radius(m.pos[k * 128]), m.pos[k * 128][1] as f64), (radius(m.pos[(k + 1) * 128]), m.pos[(k + 1) * 128][1] as f64));
+        r0 + (r1 - r0) * (y - y0) / (y1 - y0)
+    };
+    let (th, r) = polar_loop(&m.pos, &m.idx, 0.80, 128, [0.0, 0.008]).unwrap();
+    assert_eq!((th.len(), r.len()), (128, 128));
+    assert!((th[32] - std::f64::consts::PI / 2.0).abs() < 1e-12);
+    // pooled maximum over +-4 mm (the skirt narrows with height) then smoothing: close to the interpolated ring radius
+    assert!(r.iter().all(|v| (v - r_at(0.80)).abs() < 2e-3), "{:?}", &r[..4]);
+    // remove the triangles of 6 neighbouring columns: the empty bins are interpolated
+    let kept: Vec<[u32; 3]> = m.idx.iter().copied().filter(|t| !t.iter().any(|&i| (40..46).contains(&(i as usize % 128)))).collect();
+    let (_, rg) = polar_loop(&m.pos, &kept, 0.80, 128, [0.0, 0.008]).unwrap();
+    assert!((rg[42] - r[42]).abs() < 2e-3 && rg.iter().all(|v| v.is_finite()));
+    // fewer than half of the bins covered: error
+    let few: Vec<[u32; 3]> = m.idx.iter().copied().filter(|t| t.iter().all(|&i| (i as usize % 128) < 30)).collect();
+    assert!(polar_loop(&m.pos, &few, 0.80, 128, [0.0, 0.008]).is_err());
+}
