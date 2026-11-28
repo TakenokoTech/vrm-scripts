@@ -1,5 +1,6 @@
 use serde_json::{json, Value};
 use std::path::Path;
+use image::GenericImageView;
 use vrm_pen::glb::Glb;
 use vrm_pen::skirtgen::{self, Config};
 
@@ -157,7 +158,7 @@ fn outputs_are_written_and_numpy_readable_layout() {
     let z = std::fs::read(d.join("geom.npz")).unwrap();
     assert_eq!(&z[..4], b"PK\x03\x04");
     assert_eq!(&z[z.len() - 22..z.len() - 18], b"PK\x05\x06");
-    assert_eq!(u16::from_le_bytes([z[z.len() - 12], z[z.len() - 11]]), 4); // pos, nrm, uv, idx
+    assert_eq!(u16::from_le_bytes([z[z.len() - 12], z[z.len() - 11]]), 5); // pos, nrm, uv, idx, base
 }
 
 #[test]
@@ -180,4 +181,42 @@ fn front_ease_band_is_not_scaled_by_hips() {
     // (If the band were scaled by 0.5 it would be 0.33..0.495 and the upper rings would widen.)
     let max_diff = (0..22).map(|k| (radius(wide.pos[k * 128]) - radius(plain.pos[k * 128])).abs()).fold(0.0, f64::max);
     assert!(max_diff < 1e-9, "{max_diff}");
+}
+
+#[test]
+fn belt_and_buckle_follow_the_reference_layout() {
+    let g = body(0.10);
+    let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join("skirtgen-belt");
+    let out = skirtgen::run(&g, &config(json!({"belt_y0": 0.925, "belt_y1": 0.955})), &d).unwrap();
+    let items = out.spec["items"].as_array().unwrap();
+    let flips: Vec<_> = items.iter().map(|i| (i["name"].as_str().unwrap(), i["flip_winding"].as_bool().unwrap())).collect();
+    assert_eq!(flips, [("skirt", true), ("belt", true), ("buckle", false)]);
+    for f in ["belt-tex.png", "buckle-tex.png", "skirt-tex.png"] { assert!(d.join(f).exists(), "{f}"); }
+    assert_eq!(image::open(d.join("belt-tex.png")).unwrap().dimensions(), (1024, 256));
+    assert_eq!(image::open(d.join("buckle-tex.png")).unwrap().dimensions(), (256, 256));
+    let z = std::fs::read(d.join("geom.npz")).unwrap();
+    assert_eq!(u16::from_le_bytes([z[z.len() - 12], z[z.len() - 11]]), 15); // 3 x (pos, nrm, uv, idx, base)
+}
+
+#[test]
+fn belt_buckle_geometry_numbers() {
+    use skirtgen::{belt_geometry, buckle_geometry};
+    // a perfectly round loop of radius 0.12 at every height
+    let loop_at = |_: f64| -> Result<(Vec<f64>, Vec<f64>), String> {
+        Ok(((0..128).map(|i| 2.0 * std::f64::consts::PI * i as f64 / 128.0).collect(), vec![0.12; 128]))
+    };
+    let (belt, front_outer) = belt_geometry(&loop_at, [0.925, 0.955], 0.008, 128).unwrap();
+    assert_eq!((belt.pos.len(), belt.idx.len() * 3), (5 * 128, 3072));
+    assert!((front_outer - (0.008 + 0.12 + 0.006)).abs() < 1e-12);
+    // row radii: 0.12 + (0.0015, 0.0055, 0.0060, 0.0055, 0.0015); heights Y0, Y0, 0.940, Y1, Y1; v = 0, .2, .5, .8, 1
+    for (r, (off, y, v)) in [(0.0015, 0.925, 0.0), (0.0055, 0.925, 0.2), (0.0060, 0.940, 0.5), (0.0055, 0.955, 0.8), (0.0015, 0.955, 1.0)].into_iter().enumerate() {
+        let (p, uv) = (belt.pos[r * 128 + 32], belt.uv[r * 128 + 32]); // theta = pi/2: +x
+        assert!(((p[0] as f64) - (0.12 + off)).abs() < 1e-6 && (p[1] as f64 - y).abs() < 1e-6 && (uv[1] as f64 - v).abs() < 1e-6, "row {r}");
+    }
+    let b = buckle_geometry(front_outer);
+    assert_eq!((b.pos.len(), b.idx.len() * 3), (1 + 10 + 1 + 10 + 40, 120));
+    let (z1, z0) = (front_outer + 0.0015, front_outer + 0.0015 - 0.006);
+    assert!((b.pos[0][2] as f64 - z1).abs() < 1e-6 && (b.pos[11][2] as f64 - z0).abs() < 1e-6);
+    // star tips at +-0.030 (outer), points up first: vertex 1 is at angle pi/2
+    assert!((b.pos[1][1] as f64 - (0.940 + 0.030)).abs() < 1e-6 && b.pos[1][0].abs() < 1e-6);
 }

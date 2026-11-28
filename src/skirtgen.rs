@@ -21,6 +21,9 @@ pub struct Config {
     pub wave: Vec<[f64; 2]>,
     pub wave_fade_top: f64,
     pub hips_ref: f64,
+    /// Belt bottom/top heights (reference constants `BELT_Y0`/`BELT_Y1`, Raimu-scale absolute values).
+    /// Belt and buckle are generated only when both are set.
+    pub belt_y: Option<[f64; 2]>,
 }
 
 fn num(v: &Value, k: &str) -> R<f64> {
@@ -48,6 +51,11 @@ impl Config {
             wave: v.get("wave").map_or(Ok(vec![]), |w| pairs(w, "wave"))?,
             wave_fade_top: opt("wave_fade_top", 0.0)?,
             hips_ref: num(&v["hips_ref"], "hips_ref")?,
+            belt_y: match (v.get("belt_y0"), v.get("belt_y1")) {
+                (Some(a), Some(b)) => Some([num(a, "belt_y0")?, num(b, "belt_y1")?]),
+                (None, None) => None,
+                _ => return Err("config: belt_y0 and belt_y1 must be given together".into()),
+            },
         })
     }
 }
@@ -137,7 +145,7 @@ fn interp(x: f64, pts: &[[f64; 2]]) -> f64 {
     pts[pts.len() - 1][1]
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 pub struct Mesh {
     pub pos: Vec<[f32; 3]>,
     pub nrm: Vec<[f32; 3]>,
@@ -153,15 +161,21 @@ pub fn ring_heights(hem: f64, top: f64, step: f64) -> Vec<f64> {
 
 pub fn loft(tris: &[[V3; 3]], cfg: &Config, hips_y: f64) -> R<Mesh> {
     let s = hips_y / cfg.hips_ref;
+    let ys = ring_heights(cfg.hem * s, cfg.top * s, cfg.ring_step);
+    let loops = ys.iter().map(|&y| body_loop(tris, y, cfg.segments, cfg.centre)).collect::<R<Vec<_>>>()?;
+    loft_from_loops(&loops, &ys, cfg, s)
+}
+
+/// Everything after the contour extraction: `loops[k]` = (smoothed, raw) at height `ys[k]`; `s` = hips scale.
+pub fn loft_from_loops(loops: &[(Vec<f64>, Vec<f64>)], ys: &[f64], cfg: &Config, s: f64) -> R<Mesh> {
     let (hem, top, fade_top) = (cfg.hem * s, cfg.top * s, cfg.wave_fade_top * s);
     let ease_pts: Vec<[f64; 2]> = cfg.ease_profile.iter().map(|p| [p[0] * s, p[1]]).collect();
     let ease_at = |y: f64| interp(y, &ease_pts) * cfg.ease_scale;
-    let ys = ring_heights(hem, top, cfg.ring_step);
     let (k, n) = (ys.len(), cfg.segments);
     let mut smooth = vec![vec![0.0; n]; k];
     let mut guard = vec![vec![0.0; n]; k];
     for (ri, &y) in ys.iter().enumerate() {
-        let (sm, raw) = body_loop(tris, y, n, cfg.centre)?;
+        let (sm, raw) = &loops[ri];
         for i in 0..n {
             smooth[ri][i] = sm[i] + ease_at(y);
             guard[ri][i] = raw[i] + ease_at(y);
@@ -306,6 +320,250 @@ pub fn mesh_entries(prefix: &str, m: &Mesh) -> Vec<(String, Vec<u8>)> {
 /// Skirt texture, 1024x1024: base (38,36,46), blurred +-7% noise, sinusoidal folds (stronger toward the hem),
 /// a waist seam band on the top 14 rows, a hem line on the bottom 10 rows and short ticks every 128 px under
 /// the seam. Follows the reference's described layout; pixel-exactness is not required (spec §6).
+/// Polar loop of the deformed skirt at height `y` (provisional stand-in for the reference's
+/// `fin2._polar_loop`, which is not available): per column i (theta_i), the outer radius where the column's
+/// polyline in (r, y) crosses `y`; the maximum if it crosses several times.
+pub fn skirt_polar_loop(m: &Mesh, segments: usize, centre_z: f64, y: f64) -> R<(Vec<f64>, Vec<f64>)> {
+    let rings = m.pos.len() / segments;
+    let thetas: Vec<f64> = (0..segments).map(|i| 2.0 * PI * i as f64 / segments as f64).collect();
+    let mut r = vec![f64::NAN; segments];
+    for i in 0..segments {
+        let pt = |k: usize| {
+            let p = m.pos[k * segments + i];
+            ((p[0] as f64).hypot(p[2] as f64 - centre_z), p[1] as f64)
+        };
+        for k in 0..rings - 1 {
+            let ((r0, y0), (r1, y1)) = (pt(k), pt(k + 1));
+            if (y0 - y) * (y1 - y) <= 0.0 && y0 != y1 {
+                let v = r0 + (r1 - r0) * (y - y0) / (y1 - y0);
+                r[i] = if r[i].is_nan() { v } else { r[i].max(v) };
+            }
+        }
+        if r[i].is_nan() {
+            return Err(format!("skirt has no surface at y={y}"));
+        }
+    }
+    Ok((thetas, r))
+}
+
+/// Belt swept along the skirt's waist loops (port of `belt4_geometry`). `loop_at(y)` -> (thetas, radii).
+/// Returns the mesh and `front_outer` (z for the buckle).
+pub fn belt_geometry(loop_at: &dyn Fn(f64) -> R<(Vec<f64>, Vec<f64>)>, y: [f64; 2], cz: f64, n: usize) -> R<(Mesh, f64)> {
+    let rows = [(0.0015, y[0]), (0.0055, y[0]), (0.0060, 0.940), (0.0055, y[1]), (0.0015, y[1])];
+    let vs = [0.0, 0.20, 0.5, 0.80, 1.0];
+    let mut m = Mesh::default();
+    let mut pos64: Vec<[f64; 3]> = vec![];
+    let mut r940 = 0.0;
+    for ((off, yy), v) in rows.iter().zip(vs) {
+        let (thetas, r) = loop_at(*yy)?;
+        if *yy == 0.940 {
+            r940 = r[0];
+        }
+        for i in 0..n {
+            let rr = r[i] + off;
+            pos64.push([thetas[i].sin() * rr, *yy, cz + thetas[i].cos() * rr]);
+            m.uv.push([i as f32 / n as f32, v as f32]);
+        }
+    }
+    if r940 == 0.0 {
+        r940 = loop_at(0.940)?.1[0];
+    }
+    for ri in 0..rows.len() - 1 {
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let (a, b, c, e) = ((ri * n + i) as u32, (ri * n + j) as u32, ((ri + 1) * n + i) as u32, ((ri + 1) * n + j) as u32);
+            m.idx.push([a, c, b]);
+            m.idx.push([b, c, e]);
+        }
+    }
+    // area-weighted vertex normals (np.cross sums), normalized
+    let mut acc = vec![[0f64; 3]; pos64.len()];
+    for t in &m.idx {
+        let p = t.map(|i| pos64[i as usize]);
+        let (e1, e2) = ([0, 1, 2].map(|a| p[1][a] - p[0][a]), [0, 1, 2].map(|a| p[2][a] - p[0][a]));
+        let f = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+        for &i in t {
+            for a in 0..3 {
+                acc[i as usize][a] += f[a];
+            }
+        }
+    }
+    m.nrm = acc.iter().map(|v| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-9);
+        [(v[0] / l) as f32, (v[1] / l) as f32, (v[2] / l) as f32]
+    }).collect();
+    m.pos = pos64.iter().map(|p| [p[0] as f32, p[1] as f32, p[2] as f32]).collect();
+    Ok((m, cz + r940 + 0.006))
+}
+
+/// Star prism at the belt front (port of `buckle4_geometry`).
+pub fn buckle_geometry(front_outer: f64) -> Mesh {
+    let z1 = front_outer + 0.0015;
+    let z0 = z1 - 0.006;
+    let (r_out, r_in) = (0.030, 0.0135);
+    let poly: Vec<[f64; 2]> = (0..10)
+        .map(|k| {
+            let ang = PI / 2.0 + k as f64 * PI / 5.0;
+            let rad = if k % 2 == 0 { r_out } else { r_in };
+            [rad * ang.cos(), rad * ang.sin()]
+        })
+        .collect();
+    let cy = 0.940;
+    let mut m = Mesh::default();
+    let add = |m: &mut Mesh, v: [f64; 3], n: [f64; 3], uv: [f64; 2]| -> u32 {
+        m.pos.push(v.map(|x| x as f32));
+        m.nrm.push(n.map(|x| x as f32));
+        m.uv.push(uv.map(|x| x as f32));
+        m.pos.len() as u32 - 1
+    };
+    let uv_of = |p: [f64; 2]| [p[0] / (2.0 * r_out) + 0.5, p[1] / (2.0 * r_out) + 0.5];
+    let cf = add(&mut m, [0.0, cy, z1], [0.0, 0.0, 1.0], [0.5, 0.5]);
+    let front: Vec<u32> = poly.iter().map(|p| add(&mut m, [p[0], cy + p[1], z1], [0.0, 0.0, 1.0], uv_of(*p))).collect();
+    for k in 0..10 {
+        m.idx.push([cf, front[k], front[(k + 1) % 10]]);
+    }
+    let cb = add(&mut m, [0.0, cy, z0], [0.0, 0.0, -1.0], [0.5, 0.5]);
+    let back: Vec<u32> = poly.iter().map(|p| add(&mut m, [p[0], cy + p[1], z0], [0.0, 0.0, -1.0], uv_of(*p))).collect();
+    for k in 0..10 {
+        m.idx.push([cb, back[(k + 1) % 10], back[k]]);
+    }
+    for k in 0..10 {
+        let (a2, b2) = (poly[k], poly[(k + 1) % 10]);
+        let e = [b2[0] - a2[0], b2[1] - a2[1]];
+        let l = e[0].hypot(e[1]);
+        let nrm = [e[1] / l, -e[0] / l, 0.0];
+        let i0 = add(&mut m, [a2[0], cy + a2[1], z0], nrm, [0.02, 0.02]);
+        let i1 = add(&mut m, [b2[0], cy + b2[1], z0], nrm, [0.02, 0.02]);
+        let i2 = add(&mut m, [b2[0], cy + b2[1], z1], nrm, [0.02, 0.02]);
+        let i3 = add(&mut m, [a2[0], cy + a2[1], z1], nrm, [0.02, 0.02]);
+        m.idx.push([i0, i1, i2]);
+        m.idx.push([i0, i2, i3]);
+    }
+    m
+}
+
+fn gauss_rng(seed: u64) -> impl FnMut() -> f64 {
+    let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut next = move || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        ((s >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+    };
+    move || (-2.0 * next().ln()).sqrt() * (2.0 * PI * next()).cos()
+}
+
+fn blur(src: &[f64], w: usize, h: usize, sigma: f64) -> Vec<f64> {
+    let rad = (sigma * 3.0).ceil() as i32;
+    let k: Vec<f64> = (-rad..=rad).map(|d| (-(d * d) as f64 / (2.0 * sigma * sigma)).exp()).collect();
+    let ks: f64 = k.iter().sum();
+    let mut cur = src.to_vec();
+    for horizontal in [true, false] {
+        let from = cur.clone();
+        for y in 0..h {
+            for x in 0..w {
+                let mut a = 0.0;
+                for (j, wt) in k.iter().enumerate() {
+                    let d = j as i32 - rad;
+                    let (xx, yy) = if horizontal { ((x as i32 + d).clamp(0, w as i32 - 1) as usize, y) } else { (x, (y as i32 + d).clamp(0, h as i32 - 1) as usize) };
+                    a += wt * from[yy * w + xx];
+                }
+                cur[y * w + x] = a / ks;
+            }
+        }
+    }
+    cur
+}
+
+/// Belt texture 1024x256 (port of `belt_texture`; noise comes from a different RNG, so pixels differ).
+pub fn belt_texture() -> image::RgbaImage {
+    let (w, h) = (1024usize, 256usize);
+    let mut g = gauss_rng(7);
+    let n: Vec<f64> = (0..w * h).map(|_| g()).collect();
+    let (mn, mx) = n.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, &v| (a.0.min(v), a.1.max(v)));
+    let q: Vec<f64> = n.iter().map(|v| ((v - mn) / (mx - mn) * 255.0) as u8 as f64).collect();
+    let noise: Vec<f64> = blur(&q, w, h, 1.1).iter().map(|v| v / 255.0).collect();
+    let mut img = image::RgbaImage::from_fn(w as u32, h as u32, |x, y| {
+        let yy = if h > 1 { y as f64 / (h - 1) as f64 } else { 0.0 };
+        let mut prof = 0.86 + 0.14 * ((yy - 0.06) / 0.88).clamp(0.0, 1.0).mul_add(PI, 0.0).sin().powf(0.7);
+        if yy < 0.20 { prof = 0.78 + 0.4 * yy; }
+        if yy > 0.80 { prof = 0.78 + 0.4 * (1.0 - yy); }
+        let grain = 1.0 + (noise[y as usize * w + x as usize] - 0.5) * 0.10;
+        let c = |b: f64| (b * grain * prof).clamp(0.0, 255.0) as u8;
+        image::Rgba([c(217.0), c(50.0), c(113.0), 255])
+    });
+    fn rect(img: &mut image::RgbaImage, x0: f64, y0: f64, x1: f64, y1: f64, c: [u8; 3]) {
+        let (w, h) = (img.width() as f64, img.height() as f64);
+        for y in (y0.floor().max(0.0) as u32)..=(y1.ceil().min(h - 1.0) as u32) {
+            for x in (x0.floor().max(0.0) as u32)..=(x1.ceil().min(w - 1.0) as u32) {
+                img.put_pixel(x, y, image::Rgba([c[0], c[1], c[2], 255]));
+            }
+        }
+    }
+    for vline in [0.27, 0.73] {
+        let y0 = vline * h as f64;
+        let mut x0 = 4.0;
+        while x0 < w as f64 - 8.0 {
+            rect(&mut img, x0, y0 - 1.0, x0 + 8.0, y0 + 1.0, [246, 214, 226]); // dashes, width 3
+            x0 += 16.0;
+        }
+    }
+    for u in [0.56, 0.60, 0.64, 0.68, 0.72] {
+        let (cx, cy) = (u * w as f64, 0.5 * h as f64);
+        for y in (cy as i32 - 5)..=(cy as i32 + 5) {
+            for x in (cx as i32 - 5)..=(cx as i32 + 5) {
+                let d = ((x as f64 - cx).powi(2) + (y as f64 - cy).powi(2)).sqrt();
+                if d <= 5.0 {
+                    img.put_pixel(x as u32, y as u32, image::Rgba(if d > 3.0 { [240, 170, 195, 255] } else { [110, 12, 42, 255] }));
+                }
+            }
+        }
+    }
+    let (kx0, kx1, ky0, ky1) = (0.055 * w as f64, 0.078 * w as f64, 0.16 * h as f64, 0.84 * h as f64);
+    rect(&mut img, kx0, ky0, kx1, ky1, [196, 42, 100]);
+    rect(&mut img, kx0 - 1.0, ky0, kx0 + 1.0, ky1, [150, 26, 72]);
+    rect(&mut img, kx1 - 1.0, ky0, kx1 + 1.0, ky1, [150, 26, 72]);
+    img
+}
+
+/// Buckle texture 256x256 (port of `buckle_texture`), stars filled with the Pillow polygon rasterizer.
+pub fn buckle_texture() -> image::RgbaImage {
+    let w = 256usize;
+    let mut img = image::RgbaImage::from_pixel(w as u32, w as u32, image::Rgba([198, 203, 212, 255]));
+    let c = w as f64 / 2.0;
+    let mut star = |scale: f64, col: [u8; 3]| {
+        let pts: Vec<[f64; 2]> = (0..10)
+            .map(|k| {
+                let ang = PI / 2.0 + k as f64 * PI / 5.0;
+                let rad = (if k % 2 == 0 { 0.46 * w as f64 } else { 0.207 * w as f64 }) * scale;
+                [c + rad * ang.cos(), c + rad * ang.sin()]
+            })
+            .collect();
+        let mut m = crate::meshfit::Mask::new(w, w);
+        for k in 0..10 {
+            crate::meshfit::fill_tri(&mut m, [[c, c], pts[k], pts[(k + 1) % 10]]);
+        }
+        for (i, v) in m.d.iter().enumerate() {
+            if *v != 0 {
+                img.put_pixel((i % w) as u32, (i / w) as u32, image::Rgba([col[0], col[1], col[2], 255]));
+            }
+        }
+    };
+    star(1.0, [188, 193, 203]);
+    star(0.80, [226, 230, 237]);
+    star(0.55, [236, 239, 244]);
+    // highlight ellipse [cx-26, cy+6, cx+10, cy+34]
+    let (ex, ey, rx, ry) = (c - 8.0, c + 20.0, 18.0, 14.0);
+    for y in 0..w {
+        for x in 0..w {
+            if ((x as f64 - ex) / rx).powi(2) + ((y as f64 - ey) / ry).powi(2) <= 1.0 {
+                img.put_pixel(x as u32, y as u32, image::Rgba([248, 250, 252, 255]));
+            }
+        }
+    }
+    img
+}
+
 pub fn skirt_texture() -> image::RgbImage {
     const N: usize = 1024;
     let mut s = 11u64;
@@ -366,13 +624,41 @@ pub fn run(base: &Glb, cfg: &Config, out_dir: &std::path::Path) -> R<Output> {
     let mesh = loft(&tris, cfg, hips_y)?;
     std::fs::create_dir_all(out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
     let w = |name: &str, bytes: Vec<u8>| std::fs::write(out_dir.join(name), bytes).map_err(|e| format!("{name}: {e}"));
-    w("geom.npz", write_npz(&mesh_entries("skirt", &mesh)))?;
+    let one = || npy("<f4", &[4], &f32b([1f32; 4].into_iter()));
+    let mut entries = mesh_entries("skirt", &mesh);
+    entries.push(("skirt_base".into(), one()));
     skirt_texture().save(out_dir.join("skirt-tex.png")).map_err(|e| e.to_string())?;
     let abs = out_dir.canonicalize().map_err(|e| format!("{}: {e}", out_dir.display()))?;
     let path = |f: &str| abs.join(f).to_string_lossy().into_owned();
-    let spec = json!({"hide_prims": cfg.hide_prims, "items": [
-        {"name": "skirt", "npz": path("geom.npz"), "prefix": "skirt", "texture_png": path("skirt-tex.png"),
-         "template_material": cfg.template_material, "flip_winding": true}]});
+    let item = |name: &str, flip: bool| json!({"name": name, "npz": path("geom.npz"), "prefix": name, "texture_png": path(&format!("{name}-tex.png")),
+         "template_material": cfg.template_material, "flip_winding": flip});
+    let mut items = vec![item("skirt", true)];
+    if let Some(by) = cfg.belt_y {
+        // belt/buckle heights are absolute Raimu-scale values: build on the skirt with y / SY, scale y back by SY
+        let sy = hips_y / cfg.hips_ref;
+        let mut unit = mesh.clone();
+        for p in unit.pos.iter_mut() {
+            p[1] = (p[1] as f64 / sy) as f32;
+        }
+        let loop_at = |y: f64| skirt_polar_loop(&unit, cfg.segments, cfg.centre[1], y);
+        let (mut belt, front_outer) = belt_geometry(&loop_at, by, cfg.centre[1], cfg.segments)?;
+        let mut buckle = buckle_geometry(front_outer);
+        for m in [&mut belt, &mut buckle] {
+            for p in m.pos.iter_mut() {
+                p[1] = (p[1] as f64 * sy) as f32;
+            }
+        }
+        entries.extend(mesh_entries("belt", &belt));
+        entries.push(("belt_base".into(), one()));
+        entries.extend(mesh_entries("buckle", &buckle));
+        entries.push(("buckle_base".into(), one()));
+        belt_texture().save(out_dir.join("belt-tex.png")).map_err(|e| e.to_string())?;
+        buckle_texture().save(out_dir.join("buckle-tex.png")).map_err(|e| e.to_string())?;
+        items.push(item("belt", true));
+        items.push(item("buckle", false));
+    }
+    w("geom.npz", write_npz(&entries))?;
+    let spec = json!({"hide_prims": cfg.hide_prims, "items": items});
     w("spec.json", serde_json::to_vec_pretty(&spec).unwrap())?;
     Ok(Output { mesh, spec })
 }

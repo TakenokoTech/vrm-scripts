@@ -40,6 +40,6 @@ Performance check: `cargo test --release --test meshfit -- --ignored --nocapture
 vrm-skirtgen <base.vrm> --config config.json --out-dir dir   # geom.npz, skirt-tex.png, spec.json
 ```
 
-Skirt loft from the base skin mesh (`SKIRT-GEN-SPEC.md` §3-§5). **Not complete**: the belt and buckle geometry/textures are not implemented
-(the spec refers to Python formulas that are not in this repository), the skirt texture is a placeholder, and
-the SHA-256 acceptance (§7) is run by the maintainer on the real base.
+Skirt loft from the base skin mesh (`SKIRT-GEN-SPEC.md` §3-§5), plus belt and buckle when `belt_y0` / `belt_y1` are in the config
+(reference constants `BELT_Y0` / `BELT_Y1`). The skirt contour smoothing reproduces the reference dump exactly; the skirt loft still deviates from the
+reference `skirt_pos` (see the PR description), and the belt uses a provisional polar-loop stand-in. Diagnostic: `tests/skirt_golden.rs`.
