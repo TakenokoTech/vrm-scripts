@@ -22,3 +22,14 @@ vrm-render <model.vrm> <out_prefix>   # writes <out_prefix>-{front,back,side,fac
 ```
 
 Fixed-framing orthographic textured renderer (no lighting, no anti-aliasing). Spec: `GATE-RENDER-SPEC.md`. Acceptance against the golden images was run by the maintainer and passes; synthetic-GLB tests: `cargo test --release --test render`.
+
+## vrm-meshfit
+
+```
+vrm-meshfit <mesh.glb> --config config.json --candidates candidates.json [--out scores.json] [--render-dir dir]
+```
+
+Batch evaluation of hair-mesh candidates (pitch / mirror / widen / lengthen) by flat 3-view silhouette IoU. See `MESH-FIT-SPEC.md`.
+Relative paths in `config.json` (tail mask, sheets) resolve against the config file's directory.
+Only synthetic tests exist so far (`cargo test --release`); the §7 golden check on the Raimu fixture has not been run.
+Performance check: `cargo test --release --test meshfit -- --ignored --nocapture perf`.
