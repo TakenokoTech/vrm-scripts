@@ -295,7 +295,7 @@ impl Scene {
 pub struct SkinnedPrim {
     pub pos: Vec<V3>,
     pub tris: Vec<[usize; 3]>,
-    node: usize,
+    pub node: usize,
     joints: Vec<[u32; 4]>,
     weights: Vec<[f64; 4]>,
     skin_nodes: Vec<usize>,
@@ -356,6 +356,32 @@ impl SkinnedPrim {
     pub fn skin_or_raw(&self, world: &[Mat4]) -> Vec<V3> {
         if self.skin_nodes.is_empty() { self.pos.clone() } else { self.skin(world) }
     }
+
+    /// three.js SkinnedMesh.getVertexPosition * matrixWorld: `bind` is the mesh world matrix at bind time
+    /// (attached bind mode), `mesh_world` its current world matrix, `bind_inv` the inverse of `bind`.
+    pub fn skin_three(&self, world: &[Mat4], bind: &Mat4, bind_inv: &Mat4, mesh_world: &Mat4) -> Vec<V3> {
+        let out_m = mul(mesh_world, bind_inv);
+        let jm: Vec<Mat4> = self.skin_nodes.iter().zip(&self.ibm).map(|(&n, b)| mul(&world[n], b)).collect();
+        self.pos
+            .iter()
+            .zip(self.joints.iter().zip(&self.weights))
+            .map(|(&p, (j, w))| {
+                let base = xform(bind, p);
+                let mut o = [0.0; 3];
+                for k in 0..4 {
+                    if w[k] != 0.0 {
+                        let q = xform(&jm[j[k] as usize], base);
+                        for a in 0..3 {
+                            o[a] += w[k] * q[a];
+                        }
+                    }
+                }
+                xform(&out_m, o)
+            })
+            .collect()
+    }
+
+    pub fn is_skinned(&self) -> bool { !self.skin_nodes.is_empty() }
 
     pub fn skin(&self, world: &[Mat4]) -> Vec<V3> {
         if self.skin_nodes.is_empty() {

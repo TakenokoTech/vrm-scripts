@@ -51,8 +51,8 @@ fn unsupported_inputs_error() {
     j["extensions"]["VRMC_springBone"]["springs"][0].as_object_mut().unwrap().remove("center");
     assert!(Model::from_glb(&Glb { json: j, bin: vec![] }).err().unwrap().contains("center"));
     let mut j = rd("synth-model.json");
-    j["extensions"]["VRMC_springBone"]["colliders"][0]["shape"] = serde_json::json!({"capsule": {"radius": 0.1}});
-    assert!(Model::from_glb(&Glb { json: j, bin: vec![] }).err().unwrap().contains("capsule"));
+    j["extensions"]["VRMC_springBone"]["colliders"][0]["shape"] = serde_json::json!({"plane": {"normal": [0, 1, 0]}});
+    assert!(Model::from_glb(&Glb { json: j, bin: vec![] }).err().unwrap().contains("plane"));
 }
 
 #[test]

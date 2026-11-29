@@ -26,7 +26,7 @@ fn xdir(m: &Mat4, d: V3) -> V3 {
         m[2][0] * d[0] + m[2][1] * d[1] + m[2][2] * d[2],
     ])
 }
-fn inv_affine(m: &Mat4) -> Mat4 {
+pub(crate) fn inv_affine(m: &Mat4) -> Mat4 {
     let a = [[m[0][0], m[0][1], m[0][2]], [m[1][0], m[1][1], m[1][2]], [m[2][0], m[2][1], m[2][2]]];
     let det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
         + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
@@ -84,22 +84,26 @@ pub struct Spring {
     pub center: usize,
 }
 
-struct Collider {
+pub(crate) struct Collider {
     node: usize,
     offset: V3,
     radius: f64,
+    /// capsule tail (collider-local); `None` for a sphere
+    tail: Option<V3>,
+    inside: bool,
 }
 
 pub struct Model {
     pub name: String,
-    names: Vec<String>,
-    parent: Vec<Option<usize>>,
-    children: Vec<Vec<usize>>,
-    t: Vec<V3>,
-    q: Vec<Quat>,
-    s: Vec<V3>,
-    order: Vec<usize>,
-    human: Vec<(String, usize)>,
+    pub warnings: Vec<String>,
+    pub(crate) names: Vec<String>,
+    pub(crate) parent: Vec<Option<usize>>,
+    pub(crate) children: Vec<Vec<usize>>,
+    pub(crate) t: Vec<V3>,
+    pub(crate) q: Vec<Quat>,
+    pub(crate) s: Vec<V3>,
+    pub(crate) order: Vec<usize>,
+    pub(crate) human: Vec<(String, usize)>,
     pub springs: Vec<Spring>,
     colliders: Vec<Collider>,
     groups: Vec<Vec<usize>>,
@@ -160,18 +164,31 @@ impl Model {
         let ext = &j["extensions"]["VRMC_springBone"];
         if ext.is_null() { return Err("VRMC_springBone not found (VRM 1.0 only)".into()); }
         let mut colliders = vec![];
+        let mut warnings = vec![];
         for (ci, c) in ext["colliders"].as_array().into_iter().flatten().enumerate() {
-            if c["extensions"].get("VRMC_springBone_extended_collider").is_some() {
-                return Err(format!("collider {ci}: VRMC_springBone_extended_collider unsupported"));
+            let node = c["node"].as_u64().ok_or("collider.node")? as usize;
+            // three-vrm 3.3.1: the extended-collider shape wins when present (specVersion "1.0"); the plain shape
+            // is used otherwise, and `inside` is only ever read from the extended shape (plain shapes are
+            // always "outside"). A stray `inside` on a plain shape is ignored like the runtime does.
+            let xe = c["extensions"].get("VRMC_springBone_extended_collider").filter(|x| x["specVersion"].as_str() == Some("1.0"));
+            let sh = xe.map(|x| &x["shape"]).unwrap_or(&c["shape"]);
+            if sh.get("plane").is_some() {
+                return Err(format!("collider {ci}: plane colliders are unsupported"));
             }
-            let sh = &c["shape"];
-            if sh.get("capsule").is_some() || sh.get("sphere").is_none() {
-                return Err(format!("collider {ci}: only sphere colliders are supported (capsule unsupported)"));
+            let (body, is_cap) = match (sh.get("sphere"), sh.get("capsule")) {
+                (Some(b), _) => (b, false),
+                (None, Some(b)) => (b, true),
+                _ => return Err(format!("collider {ci}: no valid shape (sphere/capsule)")),
+            };
+            if xe.is_none() && body.get("inside").is_some() {
+                warnings.push(format!("collider {ci}: `inside` on a plain {} shape is ignored (three-vrm only reads it from VRMC_springBone_extended_collider)", if is_cap { "capsule" } else { "sphere" }));
             }
             colliders.push(Collider {
-                node: c["node"].as_u64().ok_or("collider.node")? as usize,
-                offset: f3(sh["sphere"].get("offset"), [0.0; 3])?,
-                radius: sh["sphere"]["radius"].as_f64().unwrap_or(0.0),
+                node,
+                offset: f3(body.get("offset"), [0.0; 3])?,
+                radius: body["radius"].as_f64().unwrap_or(0.0),
+                tail: if is_cap { Some(f3(body.get("tail"), [0.0; 3])?) } else { None },
+                inside: xe.is_some() && body["inside"].as_bool().unwrap_or(false),
             });
         }
         let mut groups = vec![];
@@ -211,7 +228,7 @@ impl Model {
             }
             springs.push(Spring { name: sp["name"].as_str().unwrap_or("").to_string(), joints, groups: gs, center });
         }
-        Ok(Model { name: String::new(), names, parent, children, t, q, s, order, human, springs, colliders, groups })
+        Ok(Model { name: String::new(), warnings, names, parent, children, t, q, s, order, human, springs, colliders, groups })
     }
 
     pub fn node_index(&self, name: &str) -> Option<usize> {
@@ -326,20 +343,43 @@ struct JointRt {
     prev: V3,
 }
 
+/// three-vrm VRMSpringBoneColliderShape{Sphere,Capsule}.calculateCollision: (signed distance, push direction).
+/// The direction is only meaningful when the distance is negative.
+pub(crate) fn shape_collision(c: &Collider, w: &Mat4, tail: V3, hit_radius: f64) -> (f64, V3) {
+    let cp = xform(w, c.offset);
+    let mut d = sub(tail, cp);
+    if let Some(tl) = c.tail {
+        let v = sub(xform(w, tl), cp);
+        let (lsq, dt) = (dot(v, v), dot(v, d));
+        if dt <= 0.0 {
+        } else if lsq <= dt {
+            d = sub(d, v);
+        } else {
+            d = sub(d, scl(v, dt / lsq));
+        }
+    }
+    let l = len(d);
+    let dist = if c.inside { c.radius - hit_radius - l } else { l - hit_radius - c.radius };
+    let mut dir = scl(d, 1.0 / l);
+    if c.inside { dir = scl(dir, -1.0); }
+    (dist, dir)
+}
+
 pub struct Sim<'a> {
     m: &'a Model,
-    world: Vec<Mat4>,
-    q: Vec<Quat>,
+    pub(crate) world: Vec<Mat4>,
+    pub(crate) q: Vec<Quat>,
+    pub(crate) t: Vec<V3>,
     joints: Vec<JointRt>,
     is_bone: Vec<bool>,
     parent_rot: Vec<Quat>,
 }
 
 impl<'a> Sim<'a> {
-    fn local(&self, i: usize) -> Mat4 { from_trs(self.m.t[i], self.q[i], self.m.s[i]) }
-    fn pworld(&self, i: usize) -> Mat4 { self.m.parent[i].map(|p| self.world[p]).unwrap_or_else(ident) }
+    pub(crate) fn local(&self, i: usize) -> Mat4 { from_trs(self.t[i], self.q[i], self.m.s[i]) }
+    pub(crate) fn pworld(&self, i: usize) -> Mat4 { self.m.parent[i].map(|p| self.world[p]).unwrap_or_else(ident) }
 
-    fn update_all(&mut self) {
+    pub(crate) fn update_all(&mut self) {
         for &i in &self.m.order {
             let l = self.local(i);
             self.world[i] = mul(&self.pworld(i), &l);
@@ -359,7 +399,7 @@ impl<'a> Sim<'a> {
     /// Springs with `overrides` applied; sorted like VRMSpringBoneManager._sortJoints.
     pub fn new(m: &'a Model, overrides: &[Override]) -> R<Sim<'a>> {
         let n = m.names.len();
-        let mut sim = Sim { m, world: vec![ident(); n], q: m.q.clone(), joints: vec![], is_bone: vec![false; n], parent_rot: vec![[0.0, 0.0, 0.0, 1.0]; n] };
+        let mut sim = Sim { m, world: vec![ident(); n], q: m.q.clone(), t: m.t.clone(), joints: vec![], is_bone: vec![false; n], parent_rot: vec![[0.0, 0.0, 0.0, 1.0]; n] };
         sim.update_all();
         for i in 0..n { if let Some(p) = m.parent[i] { sim.parent_rot[i] = decompose(&sim.world[p]).1; } }
         let mut raw: Vec<JointRt> = vec![];
@@ -422,12 +462,8 @@ impl<'a> Sim<'a> {
         for &g in &j.groups {
             for &ci in &self.m.groups[g] {
                 let c = &self.m.colliders[ci];
-                let cp = xform(&self.world[c.node], c.offset);
-                let d = sub(*tail, cp);
-                let l = len(d);
-                let dist = l - j.set.hit_radius - c.radius;
+                let (dist, dir) = shape_collision(c, &self.world[c.node], *tail, j.set.hit_radius);
                 if dist < 0.0 {
-                    let dir = scl(d, 1.0 / l);
                     *tail = add(*tail, scl(dir, -dist));
                     *tail = add(scl(nrm(sub(*tail, wsp)), blen), wsp);
                 }
@@ -476,7 +512,7 @@ impl<'a> Sim<'a> {
         for r in 0..self.m.parent.len() { if self.m.parent[r].is_none() { go(self, r); } }
     }
 
-    fn full_world(&self) -> Vec<Mat4> {
+    pub(crate) fn full_world(&self) -> Vec<Mat4> {
         let mut w = self.world.clone();
         for &i in &self.m.order {
             let l = self.local(i);
@@ -485,7 +521,7 @@ impl<'a> Sim<'a> {
         w
     }
 
-    fn step(&mut self, delta: f64, springs: bool, full: bool) {
+    pub(crate) fn step(&mut self, delta: f64, springs: bool, full: bool) {
         if full { self.update_all(); } else { self.update_ancestors(); }
         if springs {
             for k in 0..self.joints.len() { self.update_joint(k, delta); }
@@ -889,4 +925,50 @@ pub fn run_inspect(m: &Model, job: &Job) -> R<Value> {
         "ranges": {"stiffness": settings(&|s| s.stiffness), "drag": settings(&|s| s.drag), "gravity_power": settings(&|s| s.gravity_power), "hit_radius": settings(&|s| s.hit_radius)},
         "colliders_on_spring_bone_nodes": m.colliders.iter().filter(|c| sim.is_bone[c.node]).count(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Reference values come from running the real @pixiv/three-vrm-springbone 3.3.1
+    // (VRMSpringBoneColliderShape*.calculateCollision, hitRadius 0.03) on the same colliders/matrix.
+    #[test]
+    fn shape_collision_matches_three_vrm() {
+        let mut m4 = [0.0; 16];
+        m4.copy_from_slice(&[0.7495962650805186,-0.06288291126829954,0.6589014940397084,0.0,-0.15195068551164023,0.9525413079173762,0.2637727163366157,0.0,-0.644217687237691,-0.2978435767000479,0.7044663052755917,0.0,0.1,0.2,-0.3,1.0]);
+        let w = from_gltf_matrix(&m4);
+        let mk = |k: &str| match k {
+            "capsOut" => Collider { node: 0, offset: [0.0, 0.05, 0.1], radius: 0.08, tail: Some([0.05, -0.3, 0.2]), inside: false },
+            "capsIn" => Collider { node: 0, offset: [0.0, 0.05, 0.1], radius: 0.35, tail: Some([0.05, -0.3, 0.2]), inside: true },
+            _ => Collider { node: 0, offset: [0.01, 0.02, 0.03], radius: 0.2, tail: None, inside: true },
+        };
+        let cases: &[(&str, V3, f64, Option<V3>)] = &[
+        ("capsOut", [0.15,0.3,-0.2], 0.038007889944706344, None),
+        ("capsOut", [0.12,0.25,-0.28], 0.006409152104171104, None),
+        ("capsOut", [0.1,0.2,-0.3], -7.578368105901068e-05, Some([0.6419102542042957,0.022818357880684596,-0.7664401790687942])),
+        ("capsOut", [0.3,0.5,0.0], 0.33768396973488796, None),
+        ("capsOut", [0.0,0.0,0.0], 0.10423683407494976, None),
+        ("capsIn", [0.15,0.3,-0.2], 0.1719921100552936, None),
+        ("capsIn", [0.12,0.25,-0.28], 0.20359084789582885, None),
+        ("capsIn", [0.1,0.2,-0.3], 0.21007578368105895, None),
+        ("capsIn", [0.3,0.5,0.0], -0.127683969734888, Some([-0.6076145705204433,-0.6302599855009897,-0.4832979250602566])),
+        ("capsIn", [0.0,0.0,0.0], 0.1057631659250502, None),
+        ("sphIn", [0.15,0.3,-0.2], 0.040038742181972675, None),
+        ("sphIn", [0.12,0.25,-0.28], 0.11498931053349598, None),
+        ("sphIn", [0.1,0.2,-0.3], 0.1325834261322606, None),
+        ("sphIn", [0.3,0.5,0.0], -0.2792847023531818, Some([-0.47824815879809274,-0.6466129577386878,-0.5942813992467374])),
+        ("sphIn", [0.0,0.0,0.0], -0.17988810283762904, Some([0.24330755356648334,0.5987248152929584,-0.7631055169043829])),
+        ];
+        let mut pushed = 0;
+        for (k, p, d, dir) in cases {
+            let (dist, dv) = shape_collision(&mk(k), &w, *p, 0.03);
+            assert!((dist - d).abs() < 1e-9, "{k} {p:?}: {dist} vs {d}");
+            if let Some(r) = dir {
+                pushed += 1;
+                for a in 0..3 { assert!((dv[a] - r[a]).abs() < 1e-9, "{k} {p:?} dir {dv:?} vs {r:?}"); }
+            }
+        }
+        assert!(pushed >= 4);
+    }
 }

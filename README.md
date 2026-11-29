@@ -68,3 +68,22 @@ Offline springBone simulation matching `@pixiv/three-vrm-springbone` 3.x, with t
 - Metric definitions: see `src/spring.rs`.
 
 Library versions: the Raimu fixtures were captured with three-vrm 3.3.1 (springbone); the synthetic references (`tools/gen_spring_ref.mjs`) use springbone 3.6.0. The 3.3.1 -> 3.6.0 spring-bone diff is the `VRMC_springBone_limit` support plus mathematically equivalent rewrites (initial-axis transform, bone-length normalization); the manager and the sphere collider are identical. Both versions match this implementation.
+
+### vrm-spring dump-rest / dump-posed / dump-play
+
+```
+vrm-spring dump-rest  <model.vrm> [--steps 300] [--out dump.json]
+vrm-spring dump-posed <model.vrm> --pose <pose.json> [--steps 300] [--out dump.json]
+vrm-spring dump-play  <model.vrm> --play <play.json> [--out dump.json]
+```
+
+Offline replacement for the browser settle / pose-settle / play measurement (`SPRING-MEASURE-SPEC.md`). Output is the dump JSON read by `vrm-raycount`.
+Pipeline: normalized pose -> raw rig (three-vrm-core 3.3.1 `VRMHumanoidRig.update`) -> springBone update at dt = 1/60 -> three.js-style skinning of the body/skirt meshes.
+`rest` dumps only the skirt mesh without `kind`/`idx` (matches the golden `settle.html` dump).
+
+Acceptance on the spring-measure fixtures (golden from three-vrm 3.3.1): joints and vertices match to the 5-decimal rounding of the dump (max 0.01 mm), `vrm-raycount` counts identical, all 3 modes in ~0.1 s.
+`cargo test --release --test springdump` runs it when the fixtures are present (`SPRING_MEASURE_DIR`, default `fixtures/spring-measure`; not committed, ~23 MB) and skips otherwise.
+
+Colliders: sphere and capsule, both with `inside` support (verified against `calculateCollision` of three-vrm 3.3.1 in a unit test). **`inside` is honoured only when it comes from `VRMC_springBone_extended_collider`**, exactly like three-vrm's loader.
+The fixture model carries `"inside": true` directly in `shape.capsule`, which three-vrm ignores; the golden was captured with those two capsules acting as ordinary *outside* capsules, and the dump reproduces that (a warning is printed to stderr).
+Plane colliders and a missing `center` remain errors.

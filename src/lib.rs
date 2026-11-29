@@ -8,3 +8,4 @@ pub mod render;
 pub mod meshfit;
 pub mod skirtgen;
 pub mod spring;
+pub mod springdump;
