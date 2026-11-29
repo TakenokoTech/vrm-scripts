@@ -1,0 +1,30 @@
+{
+ "body_tris": 10022,
+ "skirt_verts": 5504,
+ "inside": 150,
+ "clearance_min_mm": 0.41,
+ "clearance_p5_mm": 6.686,
+ "front": 60,
+ "ring_bands": {
+  "0": 53,
+  "6": 25,
+  "18": 61,
+  "24": 11
+ },
+ "angle_bands": {
+  "30": 60,
+  "60": 86,
+  "90": 4
+ },
+ "deepest": {
+  "ring_min": 0,
+  "ring_max": 24,
+  "y_min": 0.47891,
+  "y_max": 0.75353
+ },
+ "mode": "posed",
+ "center": [
+  -0.416,
+  -0.064
+ ]
+}
