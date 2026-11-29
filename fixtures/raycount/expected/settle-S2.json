@@ -1,0 +1,8 @@
+{
+ "mode": "rest",
+ "body_tris": 10022,
+ "skirt_verts": 5504,
+ "inside": 0,
+ "clearance_min_mm": 0.406,
+ "clearance_p5_mm": 6.91
+}
