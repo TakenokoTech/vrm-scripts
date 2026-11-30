@@ -31,7 +31,8 @@ impl<'a> Cur<'a> {
     }
 }
 
-fn load_geometry(path: &Path, n_tex: usize) -> Result<Geo, String> {
+fn load_geometry(path: &Path, texs: &[Tex]) -> Result<Geo, String> {
+    let n_tex = texs.len();
     let b = fs::read(path).map_err(|e| format!("geometry.bin: {e}"))?;
     let mut c = Cur { b: &b, o: 0 };
     let np = c.u32()? as usize;
@@ -40,6 +41,7 @@ fn load_geometry(path: &Path, n_tex: usize) -> Result<Geo, String> {
         let blend = c.u8()? != 0;
         let tex = c.i32()?;
         if tex < -1 || (tex >= 0 && tex as usize >= n_tex) { return Err(format!("prim {pi}: bad tex_id {tex}")); }
+        if tex >= 0 && (texs[tex as usize].w == 0 || texs[tex as usize].h == 0) { return Err(format!("prim {pi}: texture {tex} is empty")); }
         let n = c.u32()? as usize;
         let m = c.u32()? as usize;
         if m % 3 != 0 { return Err(format!("prim {pi}: index_count {m} not multiple of 3")); }
@@ -134,10 +136,11 @@ fn run() -> Result<(), String> {
     let (wd, h) = (nums[0] as usize, nums[1] as usize);
     let (x0v, x1v, y0v, y1v) = (nums[2], nums[3], nums[4], nums[5]);
     let bg = [nums[6], nums[7], nums[8]];
-    let geo = Arc::new(load_geometry(Path::new(&args[4]), texs.len())?);
+    let geo = Arc::new(load_geometry(Path::new(&args[4]), &texs)?);
 
-    let (job_tx, job_rx) = mpsc::channel::<(usize, Vec<Vec<f64>>)>();
-    let (done_tx, done_rx) = mpsc::channel::<(usize, Vec<u8>)>();
+    // bounded: in-flight frames (queued jobs + finished images) stay O(workers) even if stdout stalls
+    let (job_tx, job_rx) = mpsc::sync_channel::<(usize, Vec<Vec<f64>>)>(4);
+    let (done_tx, done_rx) = mpsc::sync_channel::<(usize, Vec<u8>)>(2);
     let job_rx = Arc::new(Mutex::new(job_rx));
     let mut ths = Vec::new();
     for _ in 0..2 {
@@ -151,15 +154,16 @@ fn run() -> Result<(), String> {
         }));
     }
     drop(done_tx);
+    drop(job_rx); // workers hold the only receivers, so a dead pool unblocks the reader
 
     let geo_r = geo.clone();
-    let reader = std::thread::spawn(move || -> Result<(), String> {
+    let reader = std::thread::spawn(move || -> Result<usize, String> {
         let mut stdin = io::BufReader::with_capacity(1 << 16, io::stdin().lock());
         let mut idx = 0usize;
         loop {
             let mut hdr = [0u8; 4];
             match read_full(&mut stdin, &mut hdr).map_err(|e| e.to_string())? {
-                0 => return Ok(()),
+                0 => return Ok(idx),
                 4 => {}
                 _ => return Err(format!("frame {idx}: truncated header")),
             }
@@ -171,7 +175,7 @@ fn run() -> Result<(), String> {
                 if read_full(&mut stdin, &mut buf).map_err(|e| e.to_string())? != buf.len() { return Err(format!("frame {idx}: truncated skin_mats")); }
                 mats.push(buf.chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect());
             }
-            if job_tx.send((idx, mats)).is_err() { return Ok(()); }
+            if job_tx.send((idx, mats)).is_err() { return Ok(idx); }
             idx += 1;
         }
     });
@@ -187,11 +191,16 @@ fn run() -> Result<(), String> {
         }
     }
     stdout.flush().map_err(|e| e.to_string())?;
-    let r = reader.join().map_err(|_| "reader panicked".to_string())?;
-    for t in ths { let _ = t.join(); }
-    r
+    let sent = reader.join().map_err(|_| "reader panicked".to_string())?;
+    let mut panicked = false;
+    for t in ths { panicked |= t.join().is_err(); }
+    let sent = sent?;
+    if panicked { return Err("render worker panicked".into()); }
+    if next != sent { return Err(format!("only {next} of {sent} frames were rendered")); }
+    Ok(())
 }
 
 pub fn main_stream2() {
-    if let Err(e) = run() { eprintln!("raster-rs stream2: {e}"); std::process::exit(1); }
+    let r = std::panic::catch_unwind(run).unwrap_or_else(|_| Err("panic".into()));
+    if let Err(e) = r { eprintln!("raster-rs stream2: {e}"); std::process::exit(1); }
 }
