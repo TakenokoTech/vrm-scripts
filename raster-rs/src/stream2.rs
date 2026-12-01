@@ -138,9 +138,13 @@ fn run() -> Result<(), String> {
     let bg = [nums[6], nums[7], nums[8]];
     let geo = Arc::new(load_geometry(Path::new(&args[4]), &texs)?);
 
-    // bounded: in-flight frames (queued jobs + finished images) stay O(workers) even if stdout stalls
-    let (job_tx, job_rx) = mpsc::sync_channel::<(usize, Vec<Vec<f64>>)>(4);
-    let (done_tx, done_rx) = mpsc::sync_channel::<(usize, Vec<u8>)>(2);
+    // A frame holds a permit from admission (reader) until its image is written to stdout, so
+    // queued + rendering + reordering-pending frames total <= MAX_IN_FLIGHT even if frame k is slow.
+    const MAX_IN_FLIGHT: usize = 6;
+    let (permit_tx, permit_rx) = mpsc::channel::<()>();
+    for _ in 0..MAX_IN_FLIGHT { permit_tx.send(()).unwrap(); }
+    let (job_tx, job_rx) = mpsc::channel::<(usize, Vec<Vec<f64>>)>();
+    let (done_tx, done_rx) = mpsc::channel::<(usize, Vec<u8>)>();
     let job_rx = Arc::new(Mutex::new(job_rx));
     let mut ths = Vec::new();
     for _ in 0..2 {
@@ -167,6 +171,7 @@ fn run() -> Result<(), String> {
                 4 => {}
                 _ => return Err(format!("frame {idx}: truncated header")),
             }
+            if permit_rx.recv().is_err() { return Ok(idx); } // main loop is gone
             let nm = u32::from_le_bytes(hdr) as usize;
             if nm != geo_r.joint_counts.len() { return Err(format!("frame {idx}: mesh_count {nm} != {}", geo_r.joint_counts.len())); }
             let mut mats = Vec::with_capacity(nm);
@@ -188,9 +193,11 @@ fn run() -> Result<(), String> {
         while let Some(img) = pending.remove(&next) {
             stdout.write_all(&img).map_err(|e| e.to_string())?;
             next += 1;
+            let _ = permit_tx.send(());
         }
     }
     stdout.flush().map_err(|e| e.to_string())?;
+    drop(permit_tx); // release a reader still waiting for a permit (worker pool died)
     let sent = reader.join().map_err(|_| "reader panicked".to_string())?;
     let mut panicked = false;
     for t in ths { panicked |= t.join().is_err(); }

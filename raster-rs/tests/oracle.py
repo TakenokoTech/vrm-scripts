@@ -38,7 +38,7 @@ def frame_mats():
         m[:, :3, 3] = rng.normal(size=(J, 3)) * 0.1
         out.append(m)
     return out
-frames = [frame_mats() for _ in range(5)]
+frames = [frame_mats() for _ in range(int(os.environ.get('FRAMES', 5)))]
 
 d = tempfile.mkdtemp()
 with open(f'{d}/textures.bin', 'wb') as f:
