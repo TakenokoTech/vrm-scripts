@@ -1,4 +1,5 @@
 pub mod blend;
+pub mod claypb;
 pub mod bvh;
 pub mod check;
 pub mod glb;
