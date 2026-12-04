@@ -1,0 +1,124 @@
+[
+ {
+  "name": "trigger_gesture",
+  "description": "仕草を1回再生する。仕草は約2〜4秒で終わり、再生中は待機モーションに重なる。name は wave（手を振る）/ nod（頷き）/ clap（拍手）。",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "name": {
+     "type": "string",
+     "enum": [
+      "wave",
+      "nod",
+      "clap"
+     ]
+    }
+   },
+   "required": [
+    "name"
+   ]
+  }
+ },
+ {
+  "name": "set_emotion",
+  "description": "表情（感情）を設定する。感情は仕草と独立に重なり、解除するまで続く。strength は強さ 0.0〜1.0（省略時 0.8）。none で解除。",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "emotion": {
+     "type": "string",
+     "enum": [
+      "none",
+      "happy",
+      "angry",
+      "sad",
+      "relaxed",
+      "surprised"
+     ]
+    },
+    "strength": {
+     "type": "number",
+     "minimum": 0.0,
+     "maximum": 1.0
+    }
+   },
+   "required": [
+    "emotion"
+   ]
+  }
+ },
+ {
+  "name": "set_breath",
+  "description": "呼吸（待機中の胸の上下）のオンオフと強さを設定する。",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "on": {
+     "type": "boolean"
+    },
+    "strength": {
+     "type": "number",
+     "minimum": 0.0,
+     "maximum": 1.0
+    }
+   },
+   "required": [
+    "on"
+   ]
+  }
+ },
+ {
+  "name": "set_base_strength",
+  "description": "土台の待機モーション（体重移動）の強さ 0.0〜1.0 を設定する。0 で静止に近づく。",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "strength": {
+     "type": "number",
+     "minimum": 0.0,
+     "maximum": 1.0
+    }
+   },
+   "required": [
+    "strength"
+   ]
+  }
+ },
+ {
+  "name": "set_layer_mode",
+  "description": "ライブミックス（モーションの重ね合わせ機能）自体のオンオフを切り替える。仕草の発火にはオンが必要。",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "on": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "on"
+   ]
+  }
+ },
+ {
+  "name": "get_state",
+  "description": "現在の状態（レイヤーのオンオフ、パラメーター、再生中の仕草、感情、ビューア接続有無）を返す。",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  }
+ },
+ {
+  "name": "wait_gesture_finished",
+  "description": "再生中の仕草が終わるまで待つ。「仕草が終わってから次を言う」等の演出同期に使う。timeout_sec 省略時は10秒。",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "timeout_sec": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 60
+    }
+   }
+  }
+ }
+]

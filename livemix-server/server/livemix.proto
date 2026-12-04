@@ -1,0 +1,108 @@
+syntax = "proto3";
+package livemix.v1;
+
+// ライブミックスの外部制御。状態の正本はサーバが保持する。
+// 出典：docs/EXTERNAL-CONTROL-SPEC.md v2 §3.2（StateEvent に Pong を追加する
+// 軽微な差分は仕様書の注記どおり proto 確定時に取り込んだ）。
+
+// ビューア（ブラウザ）向け：gRPC-Web で接続する。
+// unary と server-streaming のみで構成し、双方向ストリームは定義しない。
+service LiveMixViewer {
+  // サーバ→ビューアの状態配信。接続直後にスナップショット1回、以後は変更のたびに送る
+  rpc SubscribeState(SubscribeStateRequest) returns (stream StateEvent);
+  // ビューア→サーバの報告（画面操作で変わったパラメーター／層モードの状態）
+  rpc ReportParams(ReportParamsRequest) returns (Ack);
+  rpc ReportPlayback(ReportPlaybackRequest) returns (Ack);
+  // 接続維持（unary ハートビート）と、再接続直後などの一括取得
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+  rpc GetState(GetStateRequest) returns (StateSnapshot);
+}
+
+// 演出コントローラ（ネイティブ）向け：通常の gRPC で接続する。
+service LiveMixController {
+  // 双方向ストリーム：パラメーター変更の連続送信と、状態変更の購読を1本で担う
+  rpc Control(stream ControlRequest) returns (stream StateEvent);
+  // 現在状態の一括取得（再接続時のスナップショット取得にも使う）
+  rpc GetState(GetStateRequest) returns (StateSnapshot);
+  // 離散操作（ストリームを張らないクライアント用）
+  rpc TriggerGesture(TriggerGestureRequest) returns (TriggerGestureResponse);
+  rpc SetEmotion(SetEmotionRequest) returns (StateSnapshot);
+}
+
+message Params {
+  float base = 1;          // 0.0-1.0
+  bool breath_on = 2;
+  float breath = 3;        // 0.0-1.0
+  float gesture = 4;       // 0.0-1.0
+  string emotion = 5;      // "", happy, angry, sad, relaxed, surprised
+  float emotion_w = 6;     // 0.0-1.0
+}
+
+message StateSnapshot {
+  uint64 seq = 1;                    // 通し番号（単調増加）
+  Params params = 2;
+  bool layer_mode_on = 3;
+  bool building = 4;
+  string active_gesture = 5;        // "" = 再生中でない
+  string gesture_phase = 6;          // idle / in / play / out
+  string last_writer = 7;            // controller / rest / mcp / viewer
+  int64 updated_at_unix_ms = 8;
+}
+
+// 部分更新：optional で「送られた項目だけ」を表す
+message ParamsPatch {
+  optional float base = 1;
+  optional bool breath_on = 2;
+  optional float breath = 3;
+  optional float gesture = 4;
+  optional string emotion = 5;
+  optional float emotion_w = 6;
+}
+
+// 購読側へ流れるイベント（ビューア向け server-stream とコントローラ向け stream で共用）
+message StateEvent {
+  oneof payload {
+    StateSnapshot state = 1;         // 状態が変わるたびに送る（差分配信）
+    GestureFinished finished = 2;    // 仕草の再生が終わった通知
+    ServerPing ping = 3;             // サーバ側の生存通知（server-stream の死活確認用）
+    ErrorEvent error = 4;
+    Pong pong = 5;                   // Control ストリームの Ping 応答（仕様書 §3.2 注記）
+  }
+}
+
+message SubscribeStateRequest {
+  string session_id = 1;             // ビューアのセッション識別（再接続で同じ値を送る）
+}
+
+message ReportParamsRequest {
+  ParamsPatch patch = 1;             // 画面操作で変わった項目だけ
+  bool layer_mode_on = 2;
+}
+message ReportPlaybackRequest {
+  string active_gesture = 1;         // "" = 再生中でない
+  string gesture_phase = 2;          // idle / in / play / out
+  bool building = 3;
+}
+message Ack { uint64 seq = 1; }      // 受理時点の状態通し番号
+
+message ControlRequest {
+  oneof payload {
+    ParamsPatch set_params = 1;      // 連続送信の主用途。送った項目だけ更新
+    TriggerGestureRequest trigger = 2;
+    Ping ping = 3;                   // ハートビート
+    ResyncRequest resync = 4;        // スナップショット再送要求
+  }
+}
+
+message TriggerGestureRequest { string name = 1; }  // wave / nod / clap
+message TriggerGestureResponse { bool accepted = 1; uint64 seq = 2; }
+message SetEmotionRequest { string emotion = 1; float emotion_w = 2; }
+message GestureFinished { string name = 1; }
+message Ping { int64 client_time_unix_ms = 1; }
+message Pong { int64 client_time_unix_ms = 1; int64 server_time_unix_ms = 2; }
+message ServerPing { int64 server_time_unix_ms = 1; }
+message ResyncRequest {}
+message GetStateRequest {}
+message HeartbeatRequest { string session_id = 1; int64 client_time_unix_ms = 2; }
+message HeartbeatResponse { int64 server_time_unix_ms = 1; }
+message ErrorEvent { string code = 1; string message = 2; }

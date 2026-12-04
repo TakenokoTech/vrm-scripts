@@ -1,0 +1,77 @@
+[
+  {
+    "name": "ビューア接続→スナップショット受信",
+    "pass": true,
+    "detail": "snapshots>=1"
+  },
+  {
+    "name": "モデル読み込み",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "name": "REST layer-mode on 受理",
+    "pass": true,
+    "detail": "seq=66"
+  },
+  {
+    "name": "ビューアでライブミックスON",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "name": "REST setParam → ビューア反映（breath=0.9）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "name": "REST emotion → ビューア反映（happy）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "name": "REST wave 発火受理",
+    "pass": true,
+    "detail": "seq=71"
+  },
+  {
+    "name": "再生中はサーバ状態が activeGesture=wave",
+    "pass": true,
+    "detail": "phase=play"
+  },
+  {
+    "name": "wave 中に腕ポーズが実際に動く（時系列レンジ）",
+    "pass": true,
+    "detail": "wave sig=0.035 / idle sig=0.005"
+  },
+  {
+    "name": "仕草終了がサーバへ報告され状態が戻る",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "name": "ビューア画面のスライダー操作 → GET /state 一致",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "name": "ビューア切断をサーバが検知",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "name": "再接続→スナップショットで状態復帰（breath=0.77, sad）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "name": "再接続後にレイヤーモードも復帰",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "name": "gRPC-Web トークンなしは grpc-status 16",
+    "pass": true,
+    "detail": "trailer=\"�\\u0000\\u0000\\u0000?grpc-status: 16\\r\\ngrpc-message: invalid%20or%20missing%2\""
+  }
+]
