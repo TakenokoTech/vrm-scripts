@@ -1,0 +1,112 @@
+[
+  {
+    "name": "healthz",
+    "pass": true,
+    "detail": "status=200"
+  },
+  {
+    "name": "REST tokenなしは401",
+    "pass": true,
+    "detail": "status=401"
+  },
+  {
+    "name": "REST 不正トークンは401",
+    "pass": true,
+    "detail": "status=401"
+  },
+  {
+    "name": "REST state取得",
+    "pass": true,
+    "detail": "seq=0"
+  },
+  {
+    "name": "REST params部分更新",
+    "pass": true,
+    "detail": "breath=0.60 base=0.50"
+  },
+  {
+    "name": "REST 範囲外はクランプ",
+    "pass": true,
+    "detail": "breath=1.0"
+  },
+  {
+    "name": "REST emotion設定",
+    "pass": true,
+    "detail": "emotion=happy"
+  },
+  {
+    "name": "REST enum外emotionは400",
+    "pass": true,
+    "detail": "status=400"
+  },
+  {
+    "name": "REST レイヤーOFF中の仕草は409",
+    "pass": true,
+    "detail": "status=409"
+  },
+  {
+    "name": "REST layer-mode on",
+    "pass": true,
+    "detail": "seq=4"
+  },
+  {
+    "name": "REST ビューア未接続の仕草は503",
+    "pass": true,
+    "detail": "status=503"
+  },
+  {
+    "name": "REST 未知の仕草は400",
+    "pass": true,
+    "detail": "status=400"
+  },
+  {
+    "name": "REST writer=mcp の記録",
+    "pass": true,
+    "detail": "lastWriter=mcp"
+  },
+  {
+    "name": "gRPC トークンなしは UNAUTHENTICATED",
+    "pass": true,
+    "detail": "code=StatusCode.UNAUTHENTICATED"
+  },
+  {
+    "name": "gRPC GetState",
+    "pass": true,
+    "detail": "seq=5 gesture=0.70"
+  },
+  {
+    "name": "gRPC Control 初回スナップショット",
+    "pass": true,
+    "detail": "kinds=['state', 'pong', 'state', 'state']"
+  },
+  {
+    "name": "gRPC Control Ping→Pong",
+    "pass": true,
+    "detail": "kinds=['state', 'pong', 'state', 'state']"
+  },
+  {
+    "name": "gRPC Control SetParams がイベントに反映",
+    "pass": true,
+    "detail": "states=3"
+  },
+  {
+    "name": "gRPC Viewer SubscribeState 冒頭スナップショット",
+    "pass": true,
+    "detail": "seq=6"
+  },
+  {
+    "name": "gRPC Viewer 差分配信",
+    "pass": true,
+    "detail": "seq=7"
+  },
+  {
+    "name": "gRPC TriggerGesture（ビューア接続中）",
+    "pass": true,
+    "detail": "seq=8"
+  },
+  {
+    "name": "gRPC ReportPlayback 受理",
+    "pass": true,
+    "detail": "ack.seq=9"
+  }
+]

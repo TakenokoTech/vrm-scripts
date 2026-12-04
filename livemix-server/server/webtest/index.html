@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>来夢 VRMビューア</title>
+<style>
+ body{margin:0;background:#2b2b30;color:#eee;font-family:sans-serif}
+ #bar{padding:8px 12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:#1d1d21}
+ button{background:#4a6cf7;color:#fff;border:0;border-radius:6px;padding:7px 13px;cursor:pointer;font-size:14px}
+ button.sub{background:#555}
+ button.mtab{background:#3a3a41}
+ button.mtab.on{background:#4a6cf7}
+ button.ptab{background:#3a3a41;font-size:15px;padding:8px 16px}
+ button.ptab.on{background:#4a6cf7}
+ #vtabs{padding:8px 12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:#242429}
+ select{background:#3a3a41;color:#eee;border:1px solid #555;border-radius:6px;padding:7px 10px;font-size:14px;max-width:100%}
+ .st{font-size:11px;background:#666;color:#fff;border-radius:8px;padding:1px 7px;margin-right:6px;vertical-align:1px}
+ .st.sei{background:#2e7d32}
+ .st.hon{background:#6a4a2f}
+ #note{padding:8px 12px;font-size:13px;color:#cfd3da;background:#242429;line-height:1.5}
+ #msg{font-size:13px;color:#bbb}
+ #stage{display:flex;gap:10px;justify-content:center;align-items:flex-start;padding:0 6px}
+ .pane{flex:0 1 auto;min-width:0}
+ .pane canvas{display:block;margin:0 auto;background:#8a8f98;touch-action:none;max-width:100%}
+ .plabel{text-align:center;font-size:13px;color:#cfd3da;padding:4px 2px;min-height:1.2em}
+ #ctabs{padding:8px 12px;display:none;gap:8px;flex-wrap:wrap;align-items:center;background:#2a2f3a}
+ #refs{padding:10px 12px;background:#242429;margin-top:10px}
+ .refs-h{font-size:14px;color:#cfd3da;margin-bottom:8px}
+ .refs-row{display:flex;gap:12px;flex-wrap:wrap}
+ .refs-row figure{margin:0;flex:1 1 320px;min-width:0}
+ .refs-row img{width:100%;height:auto;display:block;background:#fff;border-radius:4px}
+ .refs-row figcaption{font-size:12px;color:#999;padding:4px 2px}
+ .hint{font-size:12px;color:#999;padding:4px 12px}
+ #last-updated{color:#999;font-size:12px;padding:4px 12px;background:#1d1d21}
+
+#paneA{position:relative}
+#ovlayer{position:absolute;left:0;top:0;overflow:hidden;pointer-events:none;display:none;z-index:5}
+#ovimg{position:absolute;left:0;top:0}
+#ovsvg{position:absolute;inset:0;width:100%;height:100%}
+#ovnote{position:absolute;left:6px;bottom:6px;color:#fff;background:rgba(20,20,30,.72);
+ font-size:12px;padding:4px 8px;border-radius:6px;display:none;max-width:92%}
+#ovctl input[type=range]{vertical-align:middle;width:110px}
+
+#lmbar{padding:8px 12px;display:flex;gap:10px;flex-wrap:wrap;align-items:center;background:#263238;border-top:1px solid #37474f}
+#lmbar .lmgrp{display:flex;gap:6px;align-items:center;font-size:13px;color:#cfd3da}
+#lmbar input[type=range]{width:90px;vertical-align:middle}
+#lmbar button.on{background:#4a6cf7}
+#lmbar select{background:#3a3a41;color:#eee;border:1px solid #555;border-radius:6px;padding:6px 8px;font-size:13px}
+
+#gcmp{max-width:1000px;margin:14px auto;padding:0 10px}
+#gcmp .refs-h{font-weight:bold;margin-bottom:6px}
+#gcmp img{display:block;margin:0 auto;max-width:460px;width:100%;border:1px solid #555;background:#2b2b30}
+#gcmp .cap{color:#aaa;font-size:12px;line-height:1.7;margin-top:6px}
+</style></head><body>
+<div id="bar">
+ <strong>VRMビューア</strong>
+ <select id="psel" aria-label="キャラクター"></select>
+    </div>
+<div id="vtabs"></div>
+<div id="ctabs"></div>
+<div id="last-updated">最終更新：2026-12-02 15:16</div>
+<div id="note"></div>
+<div id="bar">
+ <button data-v="front">正面</button><button data-v="back">背面</button>
+ <button data-v="left">左</button><button data-v="right">右</button>
+ <button data-v="face">顔ズーム</button>
+ <button id="phys" class="sub">物理：OFF</button>
+ <button id="front" class="sub">正面ライト：OFF</button>
+ <button id="motion" class="sub">揺れテスト</button>
+ <button id="pmotion" class="sub">モーション：OFF</button>
+ <select id="vmotion" style="padding:6px;border-radius:8px"><option value="proc">揺れ確認（手続き）</option><option value="vrma01">01 全身を見せる</option><option value="vrma02">02 挨拶</option><option value="vrma03">03 Vサイン</option><option value="vrma04">04 撃つ</option><option value="vrma05">05 回る</option><option value="vrma06">06 モデルポーズ</option><option value="vrma07">07 屈伸運動</option><option value="aipai">ダンス</option><option value="kisskitsune">ダンス2 KissKitsune</option><option value="pilot1">パイロット1 モーション制作</option></select>
+ <span style="font-size:11px;opacity:.75">キャラクターアニメーション: ピクシブ株式会社 VRoidプロジェクト</span>
+ <button id="follow" class="sub">カメラ追従：ON</button>
+ <button id="collider" class="sub">当たり判定：OFF</button>
+ <span style="font-size:11px;opacity:.75">当たり判定の色：オレンジ＝スカートのバネが参照／青＝その他</span>
+ <button id="cmp" class="sub">比較：OFF</button>
+ <button id="ovbtn" class="sub">重ね合わせ：OFF</button><span id="ovctl" style="display:none"> <button data-ov="front" class="sub on">正面シート</button><button data-ov="side" class="sub">側面シート</button><button data-ov="back" class="sub">背面シート</button> 透明度<input type="range" id="ovop" min="10" max="100" value="55"> <button id="ovlines" class="sub on">補助線：ON</button></span>
+ <button id="gcmpbtn" class="sub">補助線つき比較：OFF</button>
+ <button id="clothbtn" class="sub">服を透明に：OFF</button><button id="save" class="sub">このビューをPNG保存</button>
+ <span id="msg">読み込み中…</span>
+</div>
+<div id="lmbar">
+ <strong>ライブミックス（試作）</strong>
+ <button id="lmode" class="sub">ライブミックス：OFF</button>
+ <span class="lmgrp">土台（待機）<input type="range" id="lm-base-w" min="0" max="100" value="100"></span>
+ <span class="lmgrp"><label><input type="checkbox" id="lm-breath-on" checked> 呼吸</label><input type="range" id="lm-breath-w" min="0" max="100" value="35"></span>
+ <span class="lmgrp">仕草：<button id="lm-g-wave" class="sub">手振り</button><button id="lm-g-nod" class="sub">頷き</button><button id="lm-g-clap" class="sub">拍手</button> 強さ<input type="range" id="lm-gest-w" min="0" max="100" value="85"></span>
+ <span class="lmgrp">感情：<select id="lm-emo"><option value="">なし</option><option value="happy">喜</option><option value="angry">怒</option><option value="sad">哀</option><option value="relaxed">楽</option><option value="surprised">驚き</option></select><input type="range" id="lm-emo-w" min="0" max="100" value="80"></span>
+ <span id="lm-msg" style="font-size:12px;color:#bbb"></span>
+</div>
+<details class="hint"><summary style="cursor:pointer">操作の説明</summary>ドラッグで回転、ホイール／ピンチで拡大縮小できます。初期状態は物理 OFF（静止画）です。「物理」を ON にすると髪のスプリングボーンが揺れます（モデル全体も小さく揺れて、揺れたときの髪の干渉を確認できます）。「揺れテスト」ボタンで、モデルを大きく振る6秒の確認用モーションを再生できます（髪の揺れが目で追える大きさです）。「正面ライト」を ON にすると、真正面から均一に当てる照明に切り替わります（左右で明るさが変わらないので、左右の見え方の違いを照明の当たり方のせいにせず判断できます）。「比較」を ON にすると、もう1つのバージョンを右に並べて同じ画角で見比べられます（回転・ズームは両方に同期します）。モデルは VRM そのものです（全バージョンで物理が効きます）。「モーション」を ON にすると、その場で歩くような動きを繰り返し再生します（再生中は物理も効くので、髪・スカート・カーディガンの裾の揺れを確認できます）。</details>
+<div id="stage">
+ <div class="pane" id="paneA"><div class="plabel" id="labelA"></div><canvas id="cv" width="640" height="960"></canvas><div id="ovlayer"><img id="ovimg" alt=""><svg id="ovsvg"></svg><div id="ovnote"></div></div></div>
+ <div class="pane" id="paneB" style="display:none"><div class="plabel" id="labelB"></div><canvas id="cv2" width="640" height="960"></canvas></div>
+</div>
+<div id="refs">
+ <div class="refs-h">原案（選択中のキャラクターの三面図とデザイン画）</div>
+ <div class="refs-row">
+  <figure><img id="refSheet" alt="三面図" loading="lazy"><figcaption>三面図</figcaption></figure>
+  <figure><img id="refDesign" alt="デザイン画" loading="lazy"><figcaption>デザイン画</figcaption></figure>
+ </div>
+</div>
+<div id="gcmp" style="display:none">
+ <div class="refs-h">補助線つき比較（全身・髪なし、正面／側面／背面）</div>
+ <img src="assets/compare-raimu.webp" alt="補助線つき比較" loading="lazy">
+ <div class="cap">左＝モデル（髪なし）／右＝シート（髪なし素体ラフ）。足元そろえ・公式身長の固定枠・同一縮尺。補助線は姿勢ガイドのランドマーク（頭頂／目／あご先／肩／胸／ヘソ／腰／股下）を両側それぞれの実測位置に引き、シート側に差分（シート−モデル）を付けています。モデル側は facefix3 の版で測定。服つき書き出しのため、胸は服込みの前面で測定。</div>
+</div>
+<script src="assets/viewer.js?v=4d2cecde"></script><script src="/test/config.js"></script>
+<script src="adapter.js"></script>
+</body></html>

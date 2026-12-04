@@ -1,0 +1,6 @@
+rust/target/
+.venv
+token.txt
+server.pid
+logs/
+livemix-server
